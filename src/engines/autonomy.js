@@ -21,7 +21,7 @@ export function createAutonomyEngine({
       if (executed.length >= max) break;
       if (intention.kind === 'consolidate' && reflect) {
         try {
-          const result = reflect.reflect({ scopeId, windowDays: 1, now: at });
+          const result = reflect.reflect({ scopeId, windowDays: 1, now: at, trigger: 'auto' });
           executed.push({ id: intention.id, kind: intention.kind, result });
           initiativeStore.mark(intention.id, 'acted', { kind: 'reflect', summaryId: result?.summary?.id ?? null, skipped: result?.skipped ?? false });
         } catch (error) {

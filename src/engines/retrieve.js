@@ -66,6 +66,18 @@ function queryCoverage(wanted, present) {
   return shared / wanted.size;
 }
 
+/**
+ * 作者归属权重（2026-11-28 加）：
+ * 自己写下的记忆 > 对话捕获 > 派生/导入。让「我写的」在召回里更容易被自己想起来。
+ */
+const AUTHOR_WEIGHT = Object.freeze({
+  self: 1.15,
+  subbrain: 1.05,
+  captured: 1.0,
+  imported: 0.9,
+  derived: 0.85,
+});
+
 function candidateFromTrace(trace, fusion, intent, now, decay, weights = null, queryTokens = null, inhibition = null) {
   const recency = retrievability(trace.stability, daysBetween(trace.lastAccessAt || trace.recordedAt, now), decay);
   const access = Math.log1p(Number(trace.accessCount) || 0) / Math.log1p(50);
@@ -74,13 +86,14 @@ function candidateFromTrace(trace, fusion, intent, now, decay, weights = null, q
   const text = `${trace.title ?? ''} ${trace.content ?? ''} ${trace.summary ?? ''}`;
   const textTokens = tokens(text);
   const match = queryCoverage(queryTokens, textTokens);
+  const authorBoost = AUTHOR_WEIGHT[String(trace.authorKind ?? 'captured')] ?? 1;
   const utility = (w.fusion * fusionScore
     + w.importance * Number(trace.importance || 0)
     + w.recency * recency
     + w.confidence * Number(trace.confidence || 0)
     + w.access * access
     + w.match * match
-    + w.exact * (match >= 0.999 ? 1 : 0)) * (inhibition ? competingFactor(trace.metadata, now, inhibition) : 1);
+    + w.exact * (match >= 0.999 ? 1 : 0)) * (inhibition ? competingFactor(trace.metadata, now, inhibition) : 1) * authorBoost;
   return {
     id: trace.id,
     type: 'trace',

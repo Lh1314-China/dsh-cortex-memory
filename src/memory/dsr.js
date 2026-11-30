@@ -41,6 +41,34 @@ export const TYPE_BASE_STABILITY = Object.freeze({
   reflective: 10,
 });
 
+/**
+ * 2026-11-26 助手自建：store 里的 kind 词汇（utterance / promise / decision …）
+ * 与 DSR 的六种记忆类型不是一套。没有这张表时，promise 会落到 episodic 基座
+ * （2.5 天），一条承诺的稳定性只有五天的量级——这不对。
+ *
+ * 取舍原则：能定义「我是谁、我答应过什么」的往长里放；一次性的经历往短里放。
+ */
+export const DSR_TYPE_BY_KIND = Object.freeze({
+  identity: 'identity',
+  promise: 'semantic',
+  decision: 'semantic',
+  preference: 'semantic',
+  instruction: 'semantic',
+  milestone: 'semantic',
+  skill: 'procedural',
+  reflection: 'reflective',
+  working: 'working',
+  task: 'episodic',
+  emotion: 'episodic',
+  utterance: 'episodic',
+  observation: 'episodic',
+  plan: 'episodic',
+});
+
+export function dsrTypeForKind(kind) {
+  return DSR_TYPE_BY_KIND[String(kind ?? '')] ?? 'episodic';
+}
+
 export function decayFactor(decay) {
   const d = clamp(decay, -1, -0.1);
   return 0.9 ** (1 / d) - 1;
@@ -61,6 +89,7 @@ export function initialStability({
   confidence = 0.7,
   sourceReliability = 1,
   valence = 0,
+  maximumStability = 3650,
 } = {}) {
   const base = TYPE_BASE_STABILITY[type] ?? TYPE_BASE_STABILITY.episodic;
   const emotional = 1 + 0.4 * Math.abs(clamp(valence, -1, 1));
@@ -70,7 +99,7 @@ export function initialStability({
     * (0.5 + clamp(confidence, 0, 1))
     * (0.6 + 0.4 * clamp(sourceReliability, 0, 1))
     * emotional;
-  return clamp(value, 0.1, 3650);
+  return clamp(value, 0.1, Math.max(1, Number(maximumStability) || 3650));
 }
 
 export function nextDifficulty(difficulty, grade, weights = DEFAULT_WEIGHTS) {

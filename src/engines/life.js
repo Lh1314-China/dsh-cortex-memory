@@ -275,7 +275,8 @@ export function createLifeEngine({
     const purged = working?.purgeExpired({ scopeId, at }) ?? 0;
     let reflection = null;
     try {
-      reflection = reflect?.reflect?.({ scopeId, windowDays, now: at }) ?? null;
+      // 睡眠是定时巩固，不是「我决定要反思」——走 auto 通道，不受手动反思的证据闸限制。
+      reflection = reflect?.reflect?.({ scopeId, windowDays, now: at, trigger: 'auto' }) ?? null;
     } catch {
       reflection = null;
     }

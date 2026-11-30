@@ -81,7 +81,13 @@ export function jaccard(a, b) {
 export function truncate(text, max) {
   const value = String(text ?? '');
   if (value.length <= max) return value;
-  return `${value.slice(0, Math.max(0, max - 1))}…`;
+  // 2026-11-29 二修（砚儿复核）：仍按 UTF-16 码元切，和 estimateTokens(value.length) 同一把尺子。
+  // 只处理边界：末尾若是孤立高位代理项（\ud83d 之类），丢掉它，别和后面的省略号拼成乱码。
+  // 上一版改按码点切，结果 emoji 段预算翻倍（1 emoji = 2 码元 = 1 码点），比乱码更糟。
+  let cut = value.slice(0, Math.max(0, max - 1));
+  const last = cut.length ? cut.charCodeAt(cut.length - 1) : 0;
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut}…`;
 }
 
 export function estimateTokens(text) {

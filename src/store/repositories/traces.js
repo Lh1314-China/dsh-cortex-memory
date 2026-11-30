@@ -8,6 +8,7 @@ import { FTS_INDEX_VERSION } from '../database.js';
 const COLUMNS = [
   'title', 'content', 'summary', 'keywords_json', 'tags_json', 'metadata_json', 'event_id',
   'session_id', 'turn_id', 'actor', 'source', 'valid_at', 'recorded_at',
+  'author_kind', 'author_id', 'author_confidence',
   'last_access_at', 'access_count', 'importance', 'confidence', 'salience',
   'valence', 'arousal', 'sensitivity', 'state', 'compression', 'stability',
   'difficulty', 'retrievability', 'review_count', 'lapse_count',
@@ -27,6 +28,9 @@ const FIELD_MAP = Object.freeze({
   turnId: 'turn_id',
   actor: 'actor',
   source: 'source',
+  authorKind: 'author_kind',
+  authorId: 'author_id',
+  authorConfidence: 'author_confidence',
   validAt: 'valid_at',
   recordedAt: 'recorded_at',
   lastAccessAt: 'last_access_at',
@@ -65,6 +69,9 @@ function rowToTrace(row) {
     turnId: row.turn_id,
     actor: row.actor,
     source: row.source,
+    authorKind: row.author_kind ?? 'captured',
+    authorId: row.author_id ?? null,
+    authorConfidence: row.author_confidence == null ? null : Number(row.author_confidence),
     validAt: row.valid_at,
     recordedAt: row.recorded_at,
     lastAccessAt: row.last_access_at,
@@ -121,6 +128,9 @@ export function createTraceRepository(db) {
       turnId: input.turnId ?? null,
       actor: input.actor ?? 'user',
       source: input.source ?? null,
+      authorKind: input.authorKind ?? 'captured',
+      authorId: input.authorId ?? null,
+      authorConfidence: input.authorConfidence == null ? null : Number(input.authorConfidence),
       validAt: input.validAt ?? input.recordedAt ?? now,
       recordedAt: input.recordedAt ?? now,
       lastAccessAt: input.lastAccessAt ?? null,
@@ -146,16 +156,20 @@ export function createTraceRepository(db) {
     db.prepare(`
       INSERT INTO traces(
         id, scope_id, kind, title, content, summary, keywords_json, tags_json,
-        metadata_json, event_id, session_id, turn_id, actor, source, valid_at, recorded_at,
+        metadata_json, event_id, session_id, turn_id, actor, source,
+        author_kind, author_id, author_confidence,
+        valid_at, recorded_at,
         last_access_at, access_count, importance, confidence, salience, valence,
         arousal, sensitivity, state, compression, stability, difficulty,
         retrievability, review_count, lapse_count, last_review_at, hash,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       trace.id, trace.scopeId, trace.kind, trace.title, trace.content, trace.summary,
       stableStringify(trace.keywords), stableStringify(trace.tags), stableStringify(trace.metadata), trace.eventId,
-      trace.sessionId, trace.turnId, trace.actor, trace.source, trace.validAt,
+      trace.sessionId, trace.turnId, trace.actor, trace.source,
+      trace.authorKind, trace.authorId, trace.authorConfidence,
+      trace.validAt,
       trace.recordedAt, trace.lastAccessAt, trace.accessCount, trace.importance,
       trace.confidence, trace.salience, trace.valence, trace.arousal,
       trace.sensitivity, trace.state, trace.compression, trace.stability,

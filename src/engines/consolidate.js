@@ -88,7 +88,11 @@ export function createConsolidationEngine({ db, traces, summaries = null, audit 
 // used to spell this out separately, and the merge branch forgot reflections: a
 // low-importance reflection could be merged away as a source.
 function isProtected(trace, protect = PROTECTED_IMPORTANCE) {
-  return Number(trace?.importance ?? 0) >= protect || trace?.kind === 'reflection';
+  // 2026-11-28：自己写下的记忆默认受保护——不被合并、不被归档。
+  // 这是「让那 3% 变厚」的一半：光加权不够，还得不被吃掉。
+  return Number(trace?.importance ?? 0) >= protect
+    || trace?.kind === 'reflection'
+    || String(trace?.authorKind ?? '') === 'self';
 }
 
 function validateDecision(decision, byId, protect = PROTECTED_IMPORTANCE, { allowProtectedMerge = false } = {}) {

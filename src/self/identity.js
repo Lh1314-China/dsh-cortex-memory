@@ -80,10 +80,14 @@ export function createIdentityStore(db, { defaultIdentity = DEFAULT_IDENTITY } =
   function amendActive(scopeId = 'global', content, { rationale = '', amendedBy = 'self:ascend' } = {}) {
     const current = active(scopeId);
     if (!current) throw new CortexError(ERROR_CODES.NOT_FOUND, 'no active identity to amend');
-    const normalized = normalizeIdentity(content);
-    db.prepare('UPDATE identity_versions SET content = ?, rationale = ?, approved_by = ? WHERE id = ?')
-      .run(stableStringify(normalized), rationale || current.rationale, amendedBy, current.id);
-    return get(current.id);
+    // 2026-11-28：不再原地 UPDATE 同一行。
+    // 旧写法把 content 覆盖掉、version 不变，等于把「我变过」这件事抹掉了。
+    // 改成走 propose：新版本 version+1，旧版自动转 superseded，历史永远留着。
+    return propose(scopeId, content, {
+      rationale: rationale || current.rationale,
+      proposedBy: amendedBy,
+      activate: true,
+    });
   }
 
   function approve(id, approvedBy = 'user') {

@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { assembleSystemPrompt } from '../prompt/assemble.js';
+import { estimateTokens } from '../memory/tokenizer.js';
 
 function guardPathAllowed(service, target) {
   if (service?.config?.allowRestoreOutsideRoot === true) return true;
@@ -30,6 +32,59 @@ function formatSearch(result) {
     lines.push(`- [${item.layer}] ${item.id} · ${item.title} · score ${item.score}`);
     lines.push(`  ${item.snippet}`);
   }
+  return lines.join('\n');
+}
+
+function formatAudit(report) {
+  const lines = [
+    `只读审计 · ${String(report.at).slice(0, 19)} · 范围 ${report.scopeId}`,
+    `过期未收 ${report.expired.total} · 同题多值 ${report.contradiction.total} · 争议未决 ${report.disputed.total}`,
+    `僵尸 ${report.zombie.total} · 归档候选 ${report.archiveCandidate.total}/${report.archiveCandidate.scanned}（阈值 ${report.archiveCandidate.threshold}）· 孤儿痕迹 ${report.integrity.orphanTraces}`,
+  ];
+  if (report.stability?.length) lines.push(`稳定性：${report.stability.map((bucket) => `${bucket.bucket} ${bucket.total}`).join(' · ')}`);
+  if (report.authorship?.buckets?.length) {
+    lines.push(`作者：${report.authorship.buckets.map((bucket) => `${bucket.kind} ${bucket.total}`).join(' · ')}${report.authorship.pendingSelf ? ` · 待确认 ${report.authorship.pendingSelf}` : ''}`);
+  }
+  if (report.expired.items.length) {
+    lines.push('— 过期却仍是 active —');
+    for (const row of report.expired.items.slice(0, 5)) lines.push(`- ${row.id} · ${row.predicate} → ${row.object_literal ?? row.object_id ?? '—'} · 止于 ${String(row.valid_to).slice(0, 10)}`);
+  }
+  if (report.contradiction.items.length) {
+    lines.push('— 同题多值 —');
+    for (const row of report.contradiction.items.slice(0, 5)) lines.push(`- ${row.subject_id} · ${row.predicate} ×${row.total}`);
+  }
+  if (report.zombie.items.length) {
+    lines.push('— 僵尸痕迹（从没被召回、够老、重要度低）—');
+    for (const row of report.zombie.items.slice(0, 5)) lines.push(`- ${row.id} · ${row.kind} · ${String(row.title ?? '').slice(0, 24)} · ${String(row.recorded_at).slice(0, 10)}`);
+  }
+  if (report.archiveCandidate.items.length) {
+    lines.push('— 归档候选（DSR 已低于阈值）—');
+    for (const row of report.archiveCandidate.items.slice(0, 5)) lines.push(`- ${row.id} · r=${row.retrievability} · 闲置 ${row.idleDays} 天 · ${row.kind}`);
+  }
+  lines.push('本命令只报不改；要处理请逐条用 cortex_forget / cortex_feedback / cortex_compress。');
+  return lines.join('\n');
+}
+
+function formatIntention(report) {
+  const lines = [];
+  const open = report.open ?? [];
+  const recent = report.recent ?? [];
+  lines.push(`待兑现 ${open.length} 条 · 最近记录 ${recent.length} 条 · 偏差 ${(report.deviations ?? []).length} 条`);
+  if (open.length) {
+    lines.push('— 我说过要做、还没对过的 —');
+    for (const item of open.slice(0, 8)) lines.push(`- ${item.id} · ${item.claim ?? '—'}${item.dueAt ? ` · 应收尾 ${String(item.dueAt).slice(0, 10)}` : ''}`);
+  }
+  const wrong = recent.filter((item) => item.deviation === true);
+  if (wrong.length) {
+    lines.push('— 声称与实际不符（有证据）—');
+    for (const item of wrong.slice(0, 8)) {
+      lines.push(`- ${item.id} · 声称「${item.claim ?? '—'}」→ 实际「${item.observed ?? '—'}」`);
+      if (item.evidence) lines.push(`  证据：${String(item.evidence).slice(0, 120)}`);
+    }
+  }
+  const done = recent.filter((item) => item.deviation === false);
+  if (done.length) lines.push(`— 已对上的 ${done.length} 条 —`);
+  if (!open.length && !recent.length) lines.push('还没有记过「声称 vs 实际」。');
   return lines.join('\n');
 }
 
@@ -96,6 +151,84 @@ function formatHealth(report) {
     for (const issue of report.issues) lines.push(`- [${issue.severity}] ${issue.message}`);
   } else {
     lines.push('没有发现问题。');
+  }
+  return lines.join('\n');
+}
+
+function formatWindow(service) {
+  const budget = service.config?.promptBudget ?? 1600;
+  const scopeId = service.config?.scope ?? 'global';
+  const assembled = assembleSystemPrompt(service, { budgetTokens: budget });
+
+  let workingAll = [];
+  try {
+    workingAll = service.working?.list?.({ scopeId, limit: 1000 }) ?? [];
+  } catch {
+    /* 读不到就按 0 */
+  }
+  const pinned = workingAll.filter((item) => item.pinned);
+
+  let pool = { count: 0, omitted: 0 };
+  try {
+    // 2026-11-29：别硬编码 260 —— 必须和注入用同一预算，否则仪表会报「45→2」而实际注入了 3 条。
+    pool = service.playbook?.render?.({ budget: service.config?.playbookBudget ?? 420 }) ?? pool;
+  } catch {
+    /* 渲染失败就报 0 */
+  }
+  let activeCount = Math.max(0, Number(pool.count) + Number(pool.omitted));
+  let ballots = { voted: 0, zero: 0 };
+  try {
+    const all = service.playbook?.list?.({ scopeId, includeExpired: false, limit: 1000 }) ?? [];
+    const activeRules = all.filter((rule) => rule.status === 'active');
+    activeCount = activeRules.length;
+    ballots = {
+      voted: activeRules.filter((r) => (r.helpful ?? 0) > 0 || (r.harmful ?? 0) > 0).length,
+      zero: activeRules.filter((r) => !(r.helpful ?? 0) && !(r.harmful ?? 0)).length,
+    };
+  } catch {
+    /* 退回按渲染池估 */
+  }
+
+  let counts = { traces: 0, facts: 0, events: 0 };
+  try {
+    const h = service.health();
+    counts = {
+      traces: h?.counts?.traces?.total ?? 0,
+      facts: h?.counts?.facts?.active ?? 0,
+      events: h?.counts?.events ?? 0,
+    };
+  } catch {
+    /* health 读不到就只报窗口内的数 */
+  }
+
+  const shown = (assembled.sections ?? []).map((s) => {
+    const mark = s.kept ? '✓' : s.partial ? '△' : '✗';
+    return `   ${mark} ${s.title || '（无题）'} ${s.tokens} token${s.partial ? '（截断）' : ''}`;
+  });
+  const lostSections = (assembled.sections ?? []).filter((s) => !s.kept && !s.partial && s.title);
+
+  const lines = [
+    `【窗口】系统提示这一块：${assembled.used}/${budget} token（${assembled.truncated ? '有截断' : '完整'}，不含召回块）${assembled.overspent ? ' ⚠️ 超预算：尾注保底段本身超过总量，无法再砍' : ''}`,
+    '',
+    `① 库多大：痕迹 ${counts.traces} · 事实 ${counts.facts} · 事件 ${counts.events} · 准则 ${activeCount} · 工作记忆 ${workingAll.length}（pin ${pinned.length}）`,
+    '',
+    '② 注入了什么：',
+    ...shown,
+    '',
+    `③ 丢了什么：准则 ${activeCount} → ${Math.max(0, Number(pool.count))}（省 ${Math.max(0, Number(pool.omitted))} 条）· 工作记忆 ${workingAll.length} → 候选 ${service.self().working?.length ?? 0}（其余被 limit 20 砍掉，再被预算截）`,
+  ];
+  if (lostSections.length) lines.push(`   整段没进来：${lostSections.map((s) => s.title).join(' / ')}`);
+  const firstRule = String(pool.text ?? '').split('\n').find((l) => l.trim()) ?? '';
+  lines.push(
+    `   ⏵ 当前排第一：${firstRule.replace(/^-\s*/, '').slice(0, 70) || '（无）'}`,
+  );
+  lines.push(
+    `   准则票数：有票 ${ballots.voted} 条 / 全 0 ${ballots.zero} 条（排序先看 helpful-harmful，全 0 就退化成按创建时间）`,
+  );
+  if (pinned.length) {
+    lines.push('');
+    lines.push('④ pin 全在这里（自己看有没有打架的）：');
+    for (const item of pinned) lines.push(`   - ${String(item.text ?? '').slice(0, 90)}`);
   }
   return lines.join('\n');
 }
@@ -586,13 +719,13 @@ export function createToolDefinitions(service) {
     },
     {
       name: 'cortex_playbook',
-      description: 'Manage L1.5 work rules: add a short rule, list active rules, vote helpful/harmful, retire one, or render the budgeted playbook. Rules are not identity; they expire via validTo.',
+      description: 'Manage L1.5 work rules: add a short rule, list active rules, get <id> full text, vote helpful/harmful, retire one, or render the budgeted playbook. Rules are not identity; they expire via validTo.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['action'],
         properties: {
-          action: { type: 'string', enum: ['add', 'list', 'vote', 'retire', 'render', 'suggest', 'approve'] },
+          action: { type: 'string', enum: ['add', 'list', 'get', 'vote', 'retire', 'render', 'suggest', 'approve'] },
           id: { type: 'string' },
           title: { type: 'string' },
           body: { type: 'string' },
@@ -617,6 +750,16 @@ export function createToolDefinitions(service) {
         if (args.action === 'list') {
           const rules = service.playbook.list({ status: args.status ?? null, includeExpired: args.includeExpired === true, scopeId: args.scope });
           return { text: rules.length ? rules.map((rule) => `- [${rule.status}] ${rule.id} · ${rule.title}：${rule.body}（+${rule.helpful}/-${rule.harmful}${rule.validTo ? ` · ${rule.validTo}` : ''}）`).join('\n') : '（还没有准则）' };
+        }
+        if (args.action === 'get') {
+          // 2026-11-29 补：渲染里出现了「cortex_playbook get <id>」指针，但 enum 里根本没有 get。
+          if (!args.id) return { text: '查看全文需要 id。' };
+          const all = service.playbook.list({ includeExpired: true });
+          const rule = all.find((r) => r.id === args.id);
+          if (!rule) return { text: `没有准则 ${args.id}（或它不在当前 scope）` };
+          const body = String(rule.body ?? '');
+          const capped = body.length > 2000 ? `${body.slice(0, 2000)}…（全文 ${body.length} 字，已截断）` : body;
+          return { text: `[${rule.status}] ${rule.id} · ${rule.title}\n${capped}\n（+${rule.helpful}/-${rule.harmful}${rule.validTo ? ` · 到期 ${rule.validTo}` : ''}）` };
         }
         if (args.action === 'vote') {
           if (!args.id) return { text: '投票需要 id。' };
@@ -764,6 +907,8 @@ export function createToolDefinitions(service) {
           tags: { type: 'array', items: { type: 'string' } },
           operationId: { type: 'string' },
           scope: { type: 'string' },
+          actor: { type: 'string', description: "谁写的：默认 self（我主动写）。记录用户原话时传 user。" },
+          authorKind: { type: 'string', enum: ['self', 'captured', 'imported', 'derived', 'subbrain'], description: '作者归属；不给时按 actor 自动分类（self → self，user → captured，scope=subbrain → subbrain）。' },
           facts: {
             type: 'array',
             items: {
@@ -810,6 +955,12 @@ export function createToolDefinitions(service) {
           tags: args.tags,
           operationId: args.operationId,
           scopeId: args.scope,
+          // 2026-11-26：cortex_write 是「我主动写」的通道，默认记成 self。
+          // 记用户原话时传 actor: 'user'，会按 captured 归类。
+          actor: args.actor ?? 'self',
+          // 2026-11-28：补上「按 actor 自动分类」——之前 authorKind 传 undefined，
+          // 落到 store 层默认 captured，导致 actor=self 的条目被记成 captured。
+          authorKind: args.authorKind ?? (args.actor === 'user' ? 'captured' : 'self'),
           facts: args.facts,
           attachments: args.attachments,
         });
@@ -899,8 +1050,16 @@ export function createToolDefinitions(service) {
       isConcurrencySafe: () => false,
       async execute(args = {}) {
         const result = service.reflect({ windowDays: args.windowDays, force: args.force === true, scopeId: args.scope });
-        if (result.skipped) return { text: `未整理：${result.reason}` };
-        return { text: `${result.summary.content}\n来源 ${result.sources.length} 条 · 覆盖率 ${Math.round(result.coverage * 100)}% · 反思痕迹 ${result.trace?.id ?? '—'}` };
+        if (result.skipped) {
+          const lines = [`未整理：${result.reason}`];
+          if (result.hint) lines.push(result.hint);
+          if (result.evidence) {
+            lines.push(`窗口内外部证据：${result.evidence.count} 条${result.evidence.kinds?.length ? `（${result.evidence.kinds.join(' / ')}）` : ''}`);
+          }
+          return { text: lines.join('\n') };
+        }
+        const evidenceLine = result.evidence?.count ? `\n外部证据 ${result.evidence.count} 条（${result.evidence.kinds.join(' / ')}）` : '';
+        return { text: `${result.summary.content}\n来源 ${result.sources.length} 条 · 覆盖率 ${Math.round(result.coverage * 100)}% · 反思痕迹 ${result.trace?.id ?? '—'}${evidenceLine}` };
       },
       presentCall: () => ({ card: 'generic', title: '记忆巩固', kind: 'other' }),
     },
@@ -916,6 +1075,69 @@ export function createToolDefinitions(service) {
       presentCall: () => ({ card: 'generic', title: '自我状态', kind: 'other' }),
     },
     {
+      name: 'cortex_identity',
+      description: '管理「我是谁」的版本化叙事：list 看所有版本 / show 看某一版 / propose 提新版（默认不激活）/ approve 激活 / rollback 退回旧版。改内容一律走 propose，禁止原地覆盖；每次变更必须说清 rationale。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['list', 'show', 'propose', 'approve', 'rollback'] },
+          scope: { type: 'string', description: '身份 scope，默认 global' },
+          version: { type: 'number', description: 'show / approve / rollback 用：目标版本号' },
+          narrative: { type: 'string', description: 'propose 用：新的叙事正文（不传则沿用当前版）' },
+          values: { type: 'array', items: { type: 'string' }, description: 'propose 用：价值列表' },
+          boundaries: { type: 'array', items: { type: 'string' }, description: 'propose 用：边界列表' },
+          rationale: { type: 'string', description: 'propose 用：为什么改（必填，不能是空话）' },
+          activate: { type: 'boolean', description: 'propose 时是否立即激活；默认 false，等 approve' },
+        },
+        required: ['action'],
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => false,
+      async execute(args = {}) {
+        const store = service.stores?.identityStore;
+        if (!store) return { text: '身份存储不可用。' };
+        const scopeId = args.scope ?? 'global';
+        const byVersion = (v) => store.list(scopeId).find((x) => x.version === Number(v));
+        try {
+          if (args.action === 'list') {
+            const rows = store.list(scopeId);
+            const current = store.active(scopeId);
+            const lines = rows.map((r) => `v${r.version} [${r.status}] ${r.rationale || '（无理由）'} · ${String(r.createdAt).slice(0, 10)}`);
+            return { text: `scope=${scopeId} · 共 ${rows.length} 版 · 当前 active=v${current?.version ?? '—'}\n${lines.join('\n')}` };
+          }
+          if (args.action === 'show') {
+            const row = args.version ? byVersion(args.version) : store.active(scopeId);
+            if (!row) return { text: '没有这一版。' };
+            return { text: `v${row.version} [${row.status}]\n理由：${row.rationale || '（无）'}\n\n${row.content.narrative}\n\n价值：${(row.content.values ?? []).join('、')}\n边界：${(row.content.boundaries ?? []).join('、')}` };
+          }
+          if (args.action === 'propose') {
+            if (!args.rationale || !String(args.rationale).trim()) {
+              return { text: '拒绝：rationale 不能为空——「我变了」必须说清为什么，不能只写「想了想觉得该改」。' };
+            }
+            const current = store.active(scopeId);
+            const next = store.propose(scopeId, {
+              narrative: args.narrative ?? current?.content?.narrative,
+              values: args.values ?? current?.content?.values,
+              boundaries: args.boundaries ?? current?.content?.boundaries,
+              traits: current?.content?.traits,
+            }, { rationale: args.rationale, proposedBy: 'self', activate: args.activate === true });
+            return { text: `已提出 v${next.version}（${next.status}）${args.activate ? '并已激活' : '——等 approve 才生效'}` };
+          }
+          if (args.action === 'approve' || args.action === 'rollback') {
+            const row = byVersion(args.version);
+            if (!row) return { text: `没有 v${args.version} 这一版。` };
+            const done = args.action === 'approve' ? store.approve(row.id) : store.rollbackTo(row.id);
+            return { text: `${args.action} 完成：现在 active=v${done.version}（${done.status}）` };
+          }
+          return { text: '未知 action。' };
+        } catch (error) {
+          return { text: `失败：${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
+      presentCall: () => ({ card: 'generic', title: '身份版本', kind: 'other' }),
+    },
+    {
       name: 'cortex_health',
       description: 'Audit memory health: event chain, SQLite integrity, FTS alignment, duplicates, disputed/stale facts, job backlog, identity/self state and size.',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
@@ -925,6 +1147,128 @@ export function createToolDefinitions(service) {
         return { text: formatHealth(service.health()) };
       },
       presentCall: () => ({ card: 'generic', title: '记忆体检', kind: 'other' }),
+    },
+    {
+      name: 'cortex_window',
+      description: '三句话看自己的窗口：①库有多大 ②每轮实际注入了什么 ③被裁掉了什么。只读，用来替代「凭记忆猜自己」。',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => true,
+      async execute() {
+        return { text: formatWindow(service) };
+      },
+      presentCall: () => ({ card: 'generic', title: '窗口仪表', kind: 'other' }),
+    },
+    {
+      name: 'cortex_audit',
+      description: 'Read-only memory audit: facts past valid_to that are still active, same-subject multiple active values, open disputes, zombie traces never recalled, DSR archive candidates, orphan traces and stability distribution. Never modifies data.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: { type: 'string' },
+          limit: { type: 'number', description: '每条清单最多返回几条（默认 12，上限 50）' },
+          zombieDays: { type: 'number', description: '多久没被召回算僵尸（默认 30 天）' },
+        },
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => true,
+      async execute(args = {}) {
+        return { text: formatAudit(service.auditMemory({ scope: args.scope, limit: args.limit, zombieDays: args.zombieDays })) };
+      },
+      presentCall: () => ({ card: 'generic', title: '记忆审计', kind: 'other' }),
+    },
+    {
+      name: 'cortex_intention',
+      description: 'Intent–result alignment: record what I claimed I would do (claim), then what actually happened (observe). A deviation flagged with external evidence becomes reflection evidence. Actions: list / claim / observe.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['list', 'claim', 'observe'] },
+          scope: { type: 'string' },
+          claim: { type: 'string', description: 'claim：我声称会做什么（一句话）' },
+          actionId: { type: 'string', description: 'claim：这次行动绑定的 id（工具调用/任务/消息 id 都行）' },
+          due: { type: 'string', description: 'claim：应收尾时间（ISO）' },
+          id: { type: 'string', description: 'observe：要核对的 commitment id' },
+          observed: { type: 'string', description: 'observe：实际发生了什么' },
+          evidence: { type: 'string', description: 'observe：外部证据（谁说的/哪条报错），没有证据就不要判偏差' },
+          deviation: { type: 'boolean', description: 'observe：是否判定为偏差（不给则按字面不同 + 有证据兜底）' },
+        },
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => false,
+      async execute(args = {}) {
+        if (args.action === 'claim') {
+          const item = service.alignment.claim({ claim: args.claim, actionId: args.actionId, dueAt: args.due, scopeId: args.scope });
+          return { text: `已记下承诺 ${item.id}：${item.payload?.claim ?? ''}` };
+        }
+        if (args.action === 'observe') {
+          const item = service.alignment.observe({ id: args.id, observed: args.observed, evidence: args.evidence, deviation: args.deviation });
+          const verdict = item.result?.deviation ? '判为偏差（可作反思证据）' : '对上了，没偏差';
+          return { text: `已核对 ${item.id}：${verdict}\n声称「${item.result?.claim ?? '—'}」→ 实际「${item.result?.observed ?? '—'}」` };
+        }
+        return {
+          text: formatIntention({
+            open: service.alignment.open({ scopeId: args.scope }),
+            recent: service.alignment.recent({ scopeId: args.scope }),
+            deviations: service.alignment.deviations({ scopeId: args.scope }),
+          }),
+        };
+      },
+      presentCall: () => ({ card: 'generic', title: '意图核对', kind: 'other' }),
+    },
+    {
+      name: 'cortex_design',
+      description: 'Engineering mode for long builds. While ON: coherence/safety only rise (floored), and energy is not drained by work turns, so a night of technical discussion cannot flatten the instrument. Actions: on / off / status. Runtime-only — a restart returns to config.selfDesign.mode.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['on', 'off', 'status'] },
+        },
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => false,
+      async execute(args = {}) {
+        const s0 = service.design.status();
+        if (args.action === 'on' || args.action === 'off') {
+          const next = service.design.set(args.action === 'on');
+          return { text: `${next.mode ? '已开' : '已关'}工程模式。${service.design.status().note}\n地板：coherence ${s0.floors.coherence} / safety ${s0.floors.safety}` };
+        }
+        return { text: `工程模式：${s0.mode ? '开' : '关'}\n${s0.note}\n地板：coherence ${s0.floors.coherence} / safety ${s0.floors.safety}` };
+      },
+      presentCall: () => ({ card: 'generic', title: '工程模式', kind: 'other' }),
+    },
+    {
+      name: 'cortex_retag',
+      description: 'Retag one existing trace: set tags and/or importance, without touching title/content/summary. Metadata only, audited and reversible. Use it to apply a subbrain tag proposal after you have reviewed it.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: '要改标签的 trace id' },
+          tags: { type: 'array', items: { type: 'string' }, description: '新的标签数组（最多 20 个）' },
+          importance: { type: 'number', description: '新的重要度，0–1' },
+        },
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => false,
+      async execute(args = {}) {
+        try {
+          const before = service.get(args.id);
+          if (!before) return { text: `没有这条记忆：${args.id}` };
+          const updated = service.retagMemory({ id: args.id, tags: args.tags, importance: args.importance });
+          const tagText = Array.isArray(updated.tags) && updated.tags.length ? updated.tags.join('、') : '（无）';
+          return { text: `已重新打标 ${updated.id}\n标签：${tagText}\n重要度：${Number(updated.importance).toFixed(2)}（原 ${Number(before.importance).toFixed(2)}）` };
+        } catch (error) {
+          return { text: `未改：${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
+      presentCall: () => ({ card: 'generic', title: '记忆打标', kind: 'other' }),
     },
   ];
 }

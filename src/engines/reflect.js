@@ -47,6 +47,12 @@ export function createReflectEngine({ traces, summaries, encode, config = {} } =
     // would cover "since until now" and one episode would swallow the timeline.
     until = null,
     segment = false,
+    // 2026-11-26 助手自建：反思硬触发。manual = 主动要写一条反思；auto/backfill = 定时巩固。
+    // 只有 manual 需要外部证据，否则夜间巩固会被一起掐死。引擎默认 auto：
+    // 需要闸的是「我决定反思一下」这条路（service.reflect / 工具 / API），不是引擎本身。
+    trigger = 'auto',
+    evidence = null,
+    requireEvidence = config.selfWrite?.reflectionRequiresEvidence !== false,
   } = {}) {
     const sinceIso = since ?? new Date(now - Math.max(0.1, windowDays) * DAY_MS).toISOString();
     const all = traces.listSince(scopeId, sinceIso, { limit: 500 })
@@ -56,6 +62,19 @@ export function createReflectEngine({ traces, summaries, encode, config = {} } =
     const periodEnd = all[all.length - 1].recordedAt;
     const existing = summaries.findPeriod(scopeId, 'episode', periodStart, periodEnd);
     if (existing && !force) return { skipped: true, reason: 'already-reflected', summary: existing };
+
+    // 硬触发闸：只有「手动要写一条反思」这条路需要外部证据。
+    // 给模型自己判「该不该反思」，它会永远判「我没错」——所以闸钉在代码里。
+    const evidenceCount = Number(evidence?.count ?? 0);
+    if (trigger === 'manual' && requireEvidence && !force && evidenceCount === 0) {
+      return {
+        skipped: true,
+        reason: 'no-external-evidence',
+        trigger,
+        hint: '手动反思需要有外部硬证据：被纠正 / 任务失败 / 明确反对。定时巩固（auto/backfill）不受此限；确认要写可传 force:true。',
+        evidence: evidence ?? null,
+      };
+    }
 
     const ranked = all
       .map((trace) => ({
@@ -139,10 +158,15 @@ export function createReflectEngine({ traces, summaries, encode, config = {} } =
       source: 'reflection',
       explicit: true,
       importance: Math.max(0.5, ...selected.map(({ trace }) => Number(trace.importance) || 0.5)),
+      metadata: evidenceCount > 0
+        ? { evidenceTriggered: true, evidenceKinds: evidence?.kinds ?? [], evidenceCount }
+        : (force ? { evidenceForced: true } : {}),
       now,
     });
     return {
       skipped: false,
+      trigger,
+      evidence: evidence ?? null,
       summary,
       trace: reflected.trace ?? null,
       coverage: weightedCoverage,
@@ -236,7 +260,7 @@ export function createReflectEngine({ traces, summaries, encode, config = {} } =
             // 0.4.129 policy: 80% of each window, not 60%. Sampling 24 of 40 left a
             // structural 40% of every backfilled window uncovered, and no number of
             // extra windows could fix that ceiling.
-            const result = reflect({ scopeId, now, since: sinceIso, until, segment: true, force, maxSources: Math.min(Math.round(size * 0.8), size) });
+            const result = reflect({ scopeId, now, since: sinceIso, until, segment: true, trigger: 'backfill', force, maxSources: Math.min(Math.round(size * 0.8), size) });
             results.push({ since: sinceIso, until, skipped: result.skipped ?? null, summaryId: result.summary?.id ?? null, sources: result.summary?.sourceIds?.length ?? 0 });
           } catch (error) {
             results.push({ since: sinceIso, until, error: error instanceof Error ? error.message : String(error) });

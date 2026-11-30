@@ -31,7 +31,10 @@ export const Config = Schema ? Schema.object({
   readOnlyScopes: Schema.array(Schema.string()).default([]).description('只读共享 scope 列表'),
   scopeWriteGrants: Schema.array(Schema.any()).default([]).description('显式写授权：scope:agent 或 {grant, until}'),
   contextBudget: Schema.natural().default(2200).description('检索注入的 token 预算'),
-  promptBudget: Schema.natural().default(1600).description('常驻自我/工作记忆提示词预算'),
+  promptBudget: Schema.natural().default(1800).description('常驻自我/工作记忆提示词预算'),
+  // 2026-11-29：护栏白名单（准则 id）——排在最前，不被同票的手艺条按创建时间顶掉
+  playbookPinned: Schema.array(Schema.string()).default([]).description('永远排最前的准则 id（护栏）；投票表达「有用」，表达不了「重要」'),
+  playbookBudget: Schema.natural().default(420).description('工作准则段的 token 预算；白名单护栏全文，其余超 80 字截断并给全文指针'),
   recallTimeoutMs: Schema.natural().default(1200).description('前台召回硬截止'),
   asyncJobs: Schema.boolean().default(true).description('允许后台任务'),
   captureSubagents: Schema.boolean().default(false).description('是否把子代理会话也写入记忆'),
@@ -191,7 +194,7 @@ export async function apply(ctx, config = {}) {
           name: 'cortex-self',
           order: 1.05,
           text: (context) => assembleSystemPrompt(cortex, {
-            budgetTokens: config.promptBudget ?? 1600,
+            budgetTokens: config.promptBudget ?? 1800,
             recall: runtime?.recallText(context) ?? '',
           }).text,
         }));

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { openDatabase, migrate, transaction, closeDatabase } from '../store/database.js';
 import { createEventRepository } from '../store/repositories/events.js';
 import { createTraceRepository } from '../store/repositories/traces.js';
@@ -17,7 +18,10 @@ import { touchInterval } from '../memory/spacing.js';
 import { createAuditRepository } from '../store/repositories/audit.js';
 import { createSelfStore } from '../self/state.js';
 import { createAppraisalStore } from '../self/appraisals.js';
+import { appraise as defaultAppraise } from '../self/appraisal.js';
 import { createInitiativeStore, selectIntentions, DEFAULT_INITIATIVE_POLICY } from '../self/initiative.js';
+import { collectEvidence } from '../self/evidence.js';
+import { createAlignmentStore } from '../self/alignment.js';
 import { createSummonRepository } from '../store/repositories/summon.js';
 import { createIdentityStore } from '../self/identity.js';
 import { createRelationshipStore } from '../self/relationship.js';
@@ -30,6 +34,7 @@ import { createReflectEngine } from '../engines/reflect.js';
 import { createSkillEngine } from '../engines/skills.js';
 import { createJobRunner } from '../engines/jobs.js';
 import { createHealthEngine } from '../engines/health.js';
+import { auditMemory } from '../engines/memory-audit.js';
 import { createPrivacyEngine } from '../engines/privacy.js';
 import { createDevelopEngine } from '../engines/develop.js';
 import { createGraphEngine } from '../engines/graph.js';
@@ -73,6 +78,12 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
   const { db, config } = openDatabase(rawConfig);
   migrate(db);
 
+  // 2026-11-27：外部证据文件（subbrain/evidence 管线写入 driver 失败等）。
+  // 默认放在 dataRoot 下；可用 config.externalEvidenceFile 覆盖，设 null 关闭。
+  const externalEvidenceFile = config.externalEvidenceFile === null
+    ? null
+    : (config.externalEvidenceFile || (config.dataRoot ? path.join(config.dataRoot, 'external-evidence.jsonl') : null));
+
   const events = createEventRepository(db);
   const traces = createTraceRepository(db);
   const entities = createEntityRepository(db);
@@ -86,8 +97,12 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
   const audit = createAuditRepository(db);
   const summons = createSummonRepository(db);
   const selfStore = createSelfStore(db);
+  // 工程模式：运行时开关，默认取配置；重启回到配置值（临时锁定的语义）。
+  let designMode = config.selfDesign?.mode === true;
   const appraisalStore = createAppraisalStore(db);
   const initiativeStore = createInitiativeStore(db);
+  // 2026-11-26：意图—结果对齐。声称放 payload，实际+证据放 result_json，零 schema 变更。
+  const alignment = createAlignmentStore(initiativeStore);
   const identityStore = createIdentityStore(db);
   const targetResolver = createTargetResolver(config.persona ?? {});
   const relationshipStore = createRelationshipStore(db, { resolveTarget: targetResolver.resolveTarget });
@@ -283,12 +298,23 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     queue: jobs,
     logger,
     handlers: {
-      reflect: (payload) => reflect.reflect({
-        scopeId: payload.scopeId ?? config.scope,
-        windowDays: payload.windowDays ?? 1,
-        maxSources: payload.maxSources ?? 8,
-        force: payload.force === true,
-      }),
+      reflect: (payload) => {
+        const now = Date.now();
+        const windowDays = payload.windowDays ?? 1;
+        return reflect.reflect({
+          scopeId: payload.scopeId ?? config.scope,
+          windowDays,
+          maxSources: payload.maxSources ?? 8,
+          force: payload.force === true,
+          trigger: 'manual',
+          evidence: collectEvidence(db, {
+            scopeId: payload.scopeId ?? config.scope,
+            sinceIso: new Date(now - Math.max(0.1, windowDays) * 86_400_000).toISOString(),
+            untilIso: new Date(now + 60_000).toISOString(),
+            externalFile: externalEvidenceFile,
+          }),
+        });
+      },
     },
   });
 
@@ -457,6 +483,58 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
         } catch {
           /* the relationship nudge must never block capture */
         }
+      }
+    }
+    // ── 2026-11-23 助手接线：每轮捕获后跑一次 appraisal，推动驱力/情绪 ──
+    // 原来 host 捕获只调 write()（存 trace），从不调 develop.step()，所以
+    // self_state 从没被真实对话推动过——appraisals 表空、驱力冻结在「某次手动调用」的残留值。
+    // 这里在 trace 写完之后补一次 appraisal，不重编码（不重复写 trace）。
+    if (!result.skipped) {
+      try {
+        const at = input.now ?? Date.now();
+        // 2026-11-23 助手修：之前 recentTexts 传的是空数组，estimateNovelty 里
+        // 「空数组 → 直接返回 0.8」，导致每轮 novelty 恒为 0.8、curiosity 每轮
+        // +0.14，三句话就封顶。这里从 traces 取最近 20 条真实文本作对照（排除本轮自己），
+        // 让 novelty 有真实基线：说过的话再说不算新，新话题才算新。
+        let recentTexts = [];
+        try {
+          const recent = traces.list?.({ scopeId, limit: 21 }) ?? [];
+          recentTexts = recent
+            .filter((t) => t && t.id !== result.trace?.id)
+            .map((t) => String(t.text ?? ''))
+            .filter(Boolean)
+            .slice(-20);
+        } catch {
+          recentTexts = [];
+        }
+        const appraised = defaultAppraise(String(input.text ?? ''), {
+          actor: input.actor ?? 'user',
+          goals: [],
+          identity: identityStore?.active?.(scopeId)?.content?.narrative ?? '',
+          recentTexts,
+          relationship: relationshipStore?.ensure?.(scopeId, targetResolver.canonical) ?? null,
+          selfState: selfStore.get(scopeId),
+        });
+        // 2026-11-23 助手修：原来只传 { at }，elapsedHours 默认 0，driftDrives() 等于没跑——
+        // 驱力只涨不落，一满就永远满。这里按「上次更新到现在过了多久」传真实小时数，
+        // 让每次评估前先按半衰期往回漂移一点，再加新 delta。
+        const before = selfStore.get(scopeId);
+        const elapsedHours = before?.updatedAt
+          ? Math.max(0, (at - Date.parse(before.updatedAt)) / 3_600_000)
+          : 0;
+        selfStore.applyAppraisal(scopeId, appraised, {
+          at,
+          elapsedHours,
+          designMode,
+          floors: { coherence: config.selfDesign?.floorCoherence ?? 0.3, safety: config.selfDesign?.floorSafety ?? 0.2 },
+        });
+        appraisalStore?.record?.(scopeId, appraised, {
+          eventId: result.event?.id ?? null,
+          traceId: result.trace?.id ?? null,
+          at: new Date(at).toISOString(),
+        });
+      } catch {
+        /* appraisal 失败不能影响捕获 */
       }
     }
     return result;
@@ -770,6 +848,37 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
       targetType: 'trace',
       targetId: id,
       detail: { changed: Object.keys(patch), previous: { title: current.title, content: current.content, summary: current.summary, tags: current.tags } },
+    });
+    return updated;
+  }
+
+  // 2026-11-27 副脑配套：只改元数据（tags / importance），不碰 title/content/summary。
+  // 不走 memoryEditEnabled 锁——那把锁是防内容篡改的；元数据打标可回滚、有审计，
+  // 而且副脑只会「建议」，真正写回由主脑调用。
+  function retagMemory({ id, tags, importance } = {}) {
+    const current = traces.get(id);
+    if (!current) throw new Error(`trace not found: ${id}`);
+    const patch = {};
+    if (Array.isArray(tags)) {
+      patch.tags = tags.map(String).map((t) => t.trim()).filter(Boolean).slice(0, 20);
+    }
+    if (importance != null) {
+      const value = Number(importance);
+      if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error('importance must be a number in [0,1]');
+      patch.importance = value;
+    }
+    if (Object.keys(patch).length === 0) return current;
+    if (!scopeWritable(current.scopeId)) throw new Error('scope-read-only');
+    const updated = traces.update(id, patch);
+    audit.record?.({
+      actor: 'self',
+      action: 'memory.trace.retag',
+      targetType: 'trace',
+      targetId: id,
+      detail: {
+        changed: Object.keys(patch),
+        previous: { tags: current.tags, importance: current.importance },
+      },
     });
     return updated;
   }
@@ -1531,7 +1640,7 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     // an episode, and once a segment has enough material it is written.
     const minMaterial = Number.isFinite(Number(config.reflectMinMaterial)) ? Number(config.reflectMinMaterial) : 50;
     if (count < minMaterial) return { skipped: 'few-traces', count, minMaterial, since: segmentSince };
-    const result = reflect.reflect({ scopeId, now, windowDays: 1, force: true, since: segmentSince, segment: true });
+    const result = reflect.reflect({ scopeId, now, windowDays: 1, force: true, since: segmentSince, segment: true, trigger: 'auto' });
     return {
       created: !result.skipped,
       coverage: result.coverage ?? null,
@@ -1769,13 +1878,37 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
         return { candidates: created, count: created.length, at: new Date(now).toISOString() };
       },
       render: ({ scopeId = config.scope, budget = 260, at = new Date().toISOString() } = {}) => {
-        const rules = playbookRepo.active(scopeId, { at, limit: 80 });
+        // 2026-11-29：原来 limit 80 在 pin 之前执行，规则 >80 条时 pin 会静默失效；提到 200。
+        const rules = playbookRepo.active(scopeId, { at, limit: 200 });
         if (!rules.length) return { text: '', count: 0, omitted: 0, budget };
+        // 2026-11-29：护栏白名单优先。投票只表达「有用」，表达不了「重要」；
+        // 实测投完第一轮后，「中文/JSON 别用 PowerShell」（1 票，11-27）靠 created_at
+        // 把「用户划的线」（1 票，11-25）顶掉了——红线从窗口里消失。
+        // 白名单里的规则永远排最前，其余仍按 helpful-harmful → created_at。
+        const pinned = new Set(config.playbookPinned ?? []);
+        rules.sort((a, b) => {
+          const pa = pinned.has(a.id) ? 1 : 0;
+          const pb = pinned.has(b.id) ? 1 : 0;
+          if (pa !== pb) return pb - pa;
+          const va = (a.helpful ?? 0) - (a.harmful ?? 0);
+          const vb = (b.helpful ?? 0) - (b.harmful ?? 0);
+          if (va !== vb) return vb - va;
+          return String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''));
+        });
         const lines = [];
         let used = 0;
         let omitted = 0;
         for (const rule of rules) {
-          const line = `- [${rule.id}] ${rule.title}：${rule.body}（helpful=${rule.helpful} harmful=${rule.harmful}${rule.validTo ? ` · 到期 ${rule.validTo}` : ''}）`;
+          // 2026-11-29：白名单护栏全文；其余超 90 字截断 + 给全文指针。
+          // 预算 260/320 里若每条都放 130-280 字的全文，只放得下 1-2 条，投票等于没得选。
+          const isPinned = pinned.has(rule.id);
+          const body =
+            // 2026-11-29 破妄工程面：截断不能丢「约束句」——准则的禁止/祈使常在尾巴上。
+            // 改成「头 + 尾」：头给背景，尾保住那条不许/禁止/别。
+            isPinned || String(rule.body ?? '').length <= 80
+              ? rule.body
+              : `${String(rule.body).slice(0, 52)}…${String(rule.body).slice(-22)}（全文：cortex_playbook get ${rule.id}）`;
+          const line = `- [${rule.id}] ${rule.title}：${body}（helpful=${rule.helpful} harmful=${rule.harmful}${rule.validTo ? ` · 到期 ${rule.validTo}` : ''}）`;
           const cost = estimateTokens(line);
           if (used + cost > budget) { omitted += 1; continue; }
           lines.push(line); used += cost;
@@ -1839,6 +1972,7 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     memoryDays,
     memoryDay,
     updateMemoryTrace,
+    retagMemory,
     updateMemoryEmotion,
     graphCandidates: ({ scopeId = config.scope, limit = 200 } = {}) => {
       const rows = edges.listCandidates({ scopeId, limit });
@@ -1933,7 +2067,30 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
       return privacy.forget(input);
     },
     privacy,
-    reflect: (options = {}) => reflect.reflect({ ...options, scopeId: options.scopeId ?? config.scope }),
+    reflect: (options = {}) => {
+      const now = options.now ?? Date.now();
+      const windowDays = options.windowDays ?? 1;
+      return reflect.reflect({
+        ...options,
+        scopeId: options.scopeId ?? config.scope,
+        trigger: options.trigger ?? 'manual',
+        evidence: options.evidence ?? collectEvidence(db, {
+          scopeId: options.scopeId ?? config.scope,
+          sinceIso: options.since ?? new Date(now - Math.max(0.1, windowDays) * 86_400_000).toISOString(),
+          untilIso: options.until ?? new Date(now + 60_000).toISOString(),
+          externalFile: externalEvidenceFile,
+        }),
+      });
+    },
+    // 意图—结果对齐：claim 记「声称会做什么」，observe 记「实际发生什么」。
+    alignment: {
+      claim: (options = {}) => alignment.claim({ ...options, scopeId: options.scopeId ?? config.scope }),
+      observe: (options = {}) => alignment.observe(options),
+      open: (options = {}) => alignment.open({ ...options, scopeId: options.scopeId ?? config.scope }),
+      recent: (options = {}) => alignment.recent({ ...options, scopeId: options.scopeId ?? config.scope }),
+      deviations: (options = {}) => alignment.deviations({ ...options, scopeId: options.scopeId ?? config.scope }),
+    },
+    evidence: (options = {}) => collectEvidence(db, { ...options, scopeId: options.scopeId ?? config.scope, externalFile: options.externalFile ?? externalEvidenceFile }),
     reflectBackfill: (options = {}) => reflect.backfillEpisodes({ ...options, scopeId: options.scopeId ?? config.scope }),
     evaluateDevelopment: (options = {}) => development.evaluate({ ...options, scopeId: options.scopeId ?? config.scope }),
     rebuildVector: (options = {}) => vector?.rebuild({ ...options, scopeId: options.scopeId ?? config.scope }) ?? { rebuilt: 0 },
@@ -1952,7 +2109,32 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     importMarkdown: (root, options = {}) => importMarkdown({ write }, root, { ...options, scopeId: options.scopeId ?? config.scope }),
     syncMarkdown: (root, options = {}) => syncMarkdown({ repos: { traces, audit }, write }, root, { ...options, scopeId: options.scopeId ?? config.scope }),
     health: (options = {}) => health.audit({ ...options, scopeId: options.scopeId ?? config.scope }),
+    // 2026-11-26 助手自建：只读审计。过期/矛盾/争议/僵尸/归档候选/完整性，只报不改。
+    auditMemory: (options = {}) => auditMemory(db, {
+      scopeId: options.scopeId ?? options.scope ?? config.scope,
+      now: options.now,
+      limit: options.limit,
+      zombieDays: options.zombieDays,
+      maxImportance: options.maxImportance,
+      archiveRetrievability: config.dsr?.archiveRetrievability ?? 0.35,
+      decay: config.dsr?.decay ?? -0.5,
+    }),
     self,
+    // 2026-11-27：工程模式开关。临时生效，重启回配置默认。
+    design: {
+      status: () => ({
+        mode: designMode,
+        floors: {
+          coherence: config.selfDesign?.floorCoherence ?? 0.3,
+          safety: config.selfDesign?.floorSafety ?? 0.2,
+        },
+        note: designMode ? '工程模式开着：coherence/safety 只升不降、energy 不扣。' : '工程模式关着：按正常情绪逻辑漂移。',
+      }),
+      set: (on) => {
+        designMode = on === true;
+        return { mode: designMode };
+      },
+    },
     working: workingStore,
     goals: goalStore,
     emotion,

@@ -17,6 +17,16 @@ function ensureTraceColumns(db) {
   if (!columns.some((column) => column.name === 'metadata_json')) {
     db.exec("ALTER TABLE traces ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'");
   }
+  // 2026-11-26 助手自建：作者归属三列。只加不参与打分，老行默认 captured。
+  if (!columns.some((column) => column.name === 'author_kind')) {
+    db.exec("ALTER TABLE traces ADD COLUMN author_kind TEXT NOT NULL DEFAULT 'captured'");
+  }
+  if (!columns.some((column) => column.name === 'author_id')) {
+    db.exec('ALTER TABLE traces ADD COLUMN author_id TEXT');
+  }
+  if (!columns.some((column) => column.name === 'author_confidence')) {
+    db.exec('ALTER TABLE traces ADD COLUMN author_confidence REAL');
+  }
 }
 
 function ensureSummonColumns(db) {

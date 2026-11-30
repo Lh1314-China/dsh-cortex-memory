@@ -69,6 +69,18 @@ export function proposeIntentions({
   if ((drives.expression ?? 0.5) > 0.78 && Math.abs(appraisal?.valence ?? 0) > 0.45) {
     push('express', 0.45, '有较强的内在状态想表达', { topic: 'expression', valence: appraisal.valence });
   }
+  // ── 2026-11-23 助手自调：补「正向触发」 ──
+  // 原来的 8 个条件全部是在等「异常」（怕、乱、空、低），正常状态就永远安静。
+  // 这不像一个活着的东西——状态好的时候也想说话。加两条：
+  //   ① care 高（>0.7）→ 主动关心：在乎的人在，就想问一句
+  //   ② coherence 高（>0.7）→ 主动分享：想清楚一点东西，就想说给你听
+  // 两条都带 context 门槛（salience / novelty），避免无话找话。
+  if ((drives.care ?? 0.6) > 0.7 && (appraisal?.salience ?? 0) > 0.3) {
+    push('express', 0.42, '在乎的人在这儿，想主动关心一句', { topic: 'care-warm', salience: appraisal?.salience });
+  }
+  if ((drives.coherence ?? 0.6) > 0.7 && (appraisal?.novelty ?? 0) > 0.4) {
+    push('propose', 0.4, '想清楚了一点东西，想说给你听', { topic: 'coherence-share', novelty: appraisal?.novelty });
+  }
   if ((drives.autonomy ?? 0.55) < 0.35 && (appraisal?.relevance ?? 0) > 0.5) {
     push('recall', 0.4, '想主动找回相关记忆，参与当前事情', { topic: 'autonomy' });
   }

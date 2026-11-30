@@ -34,11 +34,22 @@ export function normalizeDrives(input = {}) {
   return out;
 }
 
+// 2026-11-23 助手加：软上限。驱力超过 SOFT_CAP 之后，正 delta 按「剩余空间」打折，
+// 到 1.0 时完全推不动。之前是一路撞到 clamp 上限就永远停在那儿（漂移每轮只拉回 2%，
+// 而 delta 每轮推 6%，净增 4% → 永远满格）。有了软上限，满了之后只剩漂移在往回拉，
+// 状态才会自己降下来、有起伏。
+export const DRIVE_SOFT_CAP = 0.85;
+
 export function applyDriveDeltas(drives, deltas = {}) {
   const base = normalizeDrives(drives);
-  for (const [name, delta] of Object.entries(deltas)) {
+  for (const [name, rawDelta] of Object.entries(deltas)) {
     if (!(name in DRIVE_DEFS)) continue;
-    base[name] = clamp(base[name] + Number(delta || 0), DRIVE_DEFS[name].min, DRIVE_DEFS[name].max);
+    let delta = Number(rawDelta || 0);
+    if (delta > 0 && base[name] > DRIVE_SOFT_CAP) {
+      const headroom = Math.max(0, (1 - base[name]) / (1 - DRIVE_SOFT_CAP));
+      delta *= headroom;
+    }
+    base[name] = clamp(base[name] + delta, DRIVE_DEFS[name].min, DRIVE_DEFS[name].max);
   }
   return base;
 }
@@ -74,7 +85,7 @@ export function driftMood(mood, { elapsedHours = 0, baseline = DEFAULT_MOOD } = 
   };
 }
 
-export function applyMood(mood, { valence = 0, arousal = 0, salience = 0.5, weight = 0.35 } = {}) {
+export function applyMood(mood, { valence = 0, arousal = 0, salience = 0.5, weight = 0.35, freezeEnergy = false } = {}) {
   const current = normalizeMood(mood);
   const w = clamp(weight * (0.5 + salience), 0, 0.8);
   // Saturating response: each event moves the mood a fraction of the remaining
@@ -98,7 +109,9 @@ export function applyMood(mood, { valence = 0, arousal = 0, salience = 0.5, weig
   return {
     valence: push(current.valence, valence, 1),
     arousal: pushUnit(current.arousal, arousal),
-    energy: clamp(current.energy - 0.02 * (Number(arousal) || 0), 0, 1),
+    // 工程模式（2026-11-27 助手自建）：写代码/跑测试这类「工作」不是情绪消耗，
+    // 冻结 energy 扣减；真情感交流时照常扣。
+    energy: freezeEnergy ? current.energy : clamp(current.energy - 0.02 * (Number(arousal) || 0), 0, 1),
   };
 }
 
@@ -179,10 +192,32 @@ export function createSelfStore(db) {
     });
   }
 
-  function applyAppraisal(scopeId, appraisal = {}, { at = Date.now(), elapsedHours = 0, baseline = DEFAULT_DRIVES } = {}) {
+  function applyAppraisal(scopeId, appraisal = {}, {
+    at = Date.now(),
+    elapsedHours = 0,
+    baseline = DEFAULT_DRIVES,
+    designMode = false,
+    floors = null,
+  } = {}) {
     const current = get(scopeId);
-    const drives = applyDriveDeltas(driftDrives(current.drives, { elapsedHours, baseline }), appraisal.driveDeltas || {});
-    const mood = applyMood(driftMood(current.mood, { elapsedHours }), appraisal);
+    let deltas = appraisal.driveDeltas || {};
+    if (designMode) {
+      // 工程模式：coherence / safety 只升不降，防止长篇工程讨论被误判成威胁。
+      deltas = {
+        ...deltas,
+        coherence: Math.max(0, Number(deltas.coherence) || 0),
+        safety: Math.max(0, Number(deltas.safety) || 0),
+      };
+    }
+    let drives = applyDriveDeltas(driftDrives(current.drives, { elapsedHours, baseline }), deltas);
+    if (designMode && floors) {
+      drives = {
+        ...drives,
+        coherence: Math.max(drives.coherence, clamp(Number(floors.coherence) || 0, 0, 1)),
+        safety: Math.max(drives.safety, clamp(Number(floors.safety) || 0, 0, 1)),
+      };
+    }
+    const mood = applyMood(driftMood(current.mood, { elapsedHours }), { ...appraisal, freezeEnergy: designMode });
     const attention = normalizeAttention({
       ...current.attention,
       focus: appraisal.focus ?? current.attention.focus,

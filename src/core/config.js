@@ -12,11 +12,19 @@ export const DEFAULT_CONFIG = Object.freeze({
   scope: 'global',
   persona: Object.freeze({ selfName: '助手', userAddress: '你' }),
   contextBudget: 2200,
-  promptBudget: 1600,
+  promptBudget: 1800,
   readOnlyScopes: Object.freeze([]),
   scopeWriteGrants: Object.freeze([]),
   identityBudget: 360,
-  workingBudget: 800,
+  // 2026-11-29：fit 修好单位后 800 是「真 800 token」，工作记忆会独吞并挤掉尾注/意图。
+  // 收到 700，留出后段的份额（实测总注入 ~1530/1600）。
+  workingBudget: 700,
+  // 2026-11-29：playbook 段预算（原来硬编码 260，只放得下 2 条长规则）。420 能放 3-4 条。
+  playbookBudget: 420,
+  // 2026-11-29：护栏白名单。投票只表达「有用」，表达不了「重要」；
+  // 实测：投完票后「中文/JSON 别用 PowerShell」靠 created_at 把「用户划的线」顶掉。
+  // 白名单里的规则在 playbook.render 永远排最前。
+  playbookPinned: Object.freeze([]),
   recallTimeoutMs: 1200,
   recentMinMatch: 0.12,
   recentImportanceFloor: 0.8,
@@ -46,11 +54,26 @@ export const DEFAULT_CONFIG = Object.freeze({
     archiveImportance: 0.35,
     minAgeDays: 14,
     reviewCap: 60,
+    // 2026-11-26：写入时按 kind/importance/salience/valence 计算初值稳定性。
+    // 关掉即回到 0.4.x 的旧行为（一律 stability=1）。
+    initialStability: true,
   }),
   compression: Object.freeze({
     coverageThreshold: 0.8,
     minAgeDays: 7,
     keepEvidencePointers: true,
+  }),
+  // 2026-11-26：自我写入的闸。手动反思必须有外部硬证据（被纠正/失败/反对）；
+  // 定时巩固（auto/backfill）不受此限。
+  selfWrite: Object.freeze({
+    reflectionRequiresEvidence: true,
+  }),
+  // 2026-11-27 助手自建：工程模式。大工程期间 coherence/safety 只升不降、energy 不扣，
+  // 避免长篇技术讨论被当成威胁，把仪表打穿。
+  selfDesign: Object.freeze({
+    mode: false,
+    floorCoherence: 0.3,
+    floorSafety: 0.2,
   }),
   features: Object.freeze({
     recall: true,
@@ -95,6 +118,7 @@ export function normalizeConfig(raw = {}) {
   const featuresInput = input.features && typeof input.features === 'object' ? input.features : {};
   const personaInput = input.persona && typeof input.persona === 'object' ? input.persona : {};
   const evolutionInput = input.evolution && typeof input.evolution === 'object' ? input.evolution : {};
+  const selfWriteInput = input.selfWrite && typeof input.selfWrite === 'object' ? input.selfWrite : {};
   const scope = typeof input.scope === 'string' && input.scope.trim() ? input.scope.trim() : DEFAULT_CONFIG.scope;
 
   return Object.freeze({
@@ -136,6 +160,23 @@ export function normalizeConfig(raw = {}) {
     promptBudget: numeric(input.promptBudget, DEFAULT_CONFIG.promptBudget, 256, 8000),
     identityBudget: numeric(input.identityBudget, DEFAULT_CONFIG.identityBudget, 64, 4000),
     workingBudget: numeric(input.workingBudget, DEFAULT_CONFIG.workingBudget, 128, 8000),
+    playbookBudget: numeric(input.playbookBudget, DEFAULT_CONFIG.playbookBudget, 100, 2000),
+    // 2026-11-29：护栏白名单（规则 id 数组，最多 20 条）
+    playbookPinned: Object.freeze((() => {
+      const raw = input.playbookPinned;
+      const out = [];
+      const seen = new Set();
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          const id = String(item ?? '').trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          out.push(id);
+          if (out.length >= 3) break;
+        }
+      }
+      return out;
+    })()),
     recallTimeoutMs: numeric(input.recallTimeoutMs, DEFAULT_CONFIG.recallTimeoutMs, 100, 5000),
     recentMinMatch: numeric(input.recentMinMatch, DEFAULT_CONFIG.recentMinMatch, 0, 1),
     recentImportanceFloor: numeric(input.recentImportanceFloor, DEFAULT_CONFIG.recentImportanceFloor, 0, 1),
@@ -161,11 +202,15 @@ export function normalizeConfig(raw = {}) {
       archiveImportance: numeric(dsrInput.archiveImportance, DEFAULT_CONFIG.dsr.archiveImportance, 0, 1),
       minAgeDays: numeric(dsrInput.minAgeDays, DEFAULT_CONFIG.dsr.minAgeDays, 0, 3650),
       reviewCap: numeric(dsrInput.reviewCap, DEFAULT_CONFIG.dsr.reviewCap, 1, 3650),
+      initialStability: dsrInput.initialStability !== false,
     }),
     compression: Object.freeze({
       coverageThreshold: numeric(compressionInput.coverageThreshold, DEFAULT_CONFIG.compression.coverageThreshold, 0.1, 1),
       minAgeDays: numeric(compressionInput.minAgeDays, DEFAULT_CONFIG.compression.minAgeDays, 0, 3650),
       keepEvidencePointers: compressionInput.keepEvidencePointers !== false,
+    }),
+    selfWrite: Object.freeze({
+      reflectionRequiresEvidence: selfWriteInput.reflectionRequiresEvidence !== false,
     }),
     features: Object.freeze({
       ...DEFAULT_CONFIG.features,

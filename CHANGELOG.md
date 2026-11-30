@@ -1,81 +1,208 @@
 # Changelog
 
-## 0.4.148 — 2026-11-20
+## 0.4.160 — 2026-11-30
 
-A governance self-test, retired-trace recall, and an importance score with a low tail.
+（0.4.159 是本次发布的内部中间版，改动已并入本节。）
+
+窗口第一次能被数出来：三处作者盲区的修正。
+
+### Fixed
+- **`fit()` 的单位 bug**（`src/prompt/assemble.js`）。预算按 token 判断、截断按字符执行，
+  中文 1 字符≈0.625 token，所以 800 token 的「工作记忆」实际只给 800 字符≈500 token，
+  第 7 条被切在句子中间。现按 `estimateTokens` 的 1.6 反算：`truncate(text, budget * 1.6)`。
+- **尾注可能被挤掉**。`joinSections` 支持 `reserve` 段：「召回块是不可信历史数据」那条
+  即使预算满了也必须进——它是安全提醒，不是装饰。
+
+### Changed
+- `workingBudget` 800 → 700（`src/core/config.js`）。fit 修好之后 800 是真 800 token，
+  工作记忆会独吞并挤掉「待处理意图」和尾注；700 实测总注入 ~1536/1600，八段全进。
 
 ### Added
-- **`bench/governance.mjs`**: a read-only governance self-test. 30 synthetic facts,
-  10 overwrites, two passes; prints write-to-recall p50/p95, retired-fact count,
-  stale hits and clean recall@1. It builds a throwaway temp DB and refuses to run
-  against a real store (the db path must be under the OS temp dir, else exit 2).
-  CI runs it after the test suite, so the published table is reproducible with
-  one command: `node bench/governance.mjs`.
-- **Memory policy layer** (`src/self/memory-policy.js`): how memory flows is now a
-  policy row (kind `memory`) — propose → approve → rollback, every step audited.
-  `evergreenKinds` never auto-archive, and consolidation cadence reads the policy.
-- **Retired traces are not recalled by default**: a trace whose fact was
-  superseded is skipped (and counted as `retiredSkipped`); `includeRetired: true`
-  keeps it for audit, ranked below the live memory.
-
-### Changed
-- **Importance keeps a low tail** (public edition): the score starts at 0.26
-  instead of 0.42 with smaller boosts, so compression has something to archive.
+- **`cortex_window` 工具**：三句话看窗口——①库多大 ②每轮实际注入了什么（逐段 token、
+  ✓/△/✗）③被裁掉了什么（准则 45→1、工作记忆 29→候选 20、票数 0/45）。
+  只读，用来替代「凭记忆猜自己」。
+- `assembleSystemPrompt` 返回值新增 `sections`（每段 title/tokens/kept/partial），
+  `joinSections` 同步返回；原有 `text/used/truncated` 不变。
 
 ### Verified
-- Unit: 523/523.
-- Integration: 126/126.
-- Governance bench: retired 10/10, stale hits 0/10, write-to-recall p50 ~0.01s.
+- `test/unit/prompt.test.js` 2/2 通过。
+- 线上 `cortex_window`：修复前 1577/1600 且「待处理意图/尾注」整段被丢；修复后
+  1536/1600 完整，八段全进。
 
-## 0.4.147 — 2026-11-19
+### Added（同日第二轮：护栏白名单，经外部评审后收紧）
+- **`playbookPinned`**（`config.js` + `index.js` schema + `service/cortex.js` render 排序）。
+  投票只表达「有用」，表达不了「重要」：实测投完第一轮后，「中文/JSON 别用 PowerShell」
+  （1 票，11-27）靠 `created_at` 把「用户划的线」（1 票，11-25）顶掉——红线从窗口消失。
+- **复核后修正**：原红线 241 字 ≈ 151 token，渲染整条约 210 token，占 playbook 预算 260 的 80%；
+  pin 它 = 44 条全进不来。改为：旧红线 `retire`（全文仍在库可查），新建精简护栏
+  `pbr_0mx1i711bdvj8et6x`（含来源 / 口径 / 授权兜底），白名单指向它，**护栏不投票**。
+- 白名单上限 20 → **3**（20 条等于没上限：只有第一条进得去，其余静默丢弃）。
+- `render` 的 `LIMIT 80` → **200**：原来 LIMIT 在 pin 之前执行，规则超 80 条时 pin 会静默失效。
+- `cortex_window` 增一行「⏵ 当前排第一」，让「注入了哪条准则」能被直接看见。
+- 线上验证：`cortex_window` 显示「当前排第一：[pbr_0mx1i1yl54ofuxwju] 护栏：自己处理，四类先问」，
+  准则注入 45 → 2（护栏 + 状态证据），43 条省略。
 
-Second privacy pass: real-life wording out of the public text, a neutral icon and a smaller tarball.
+### Changed（同日第三轮：预算与截断）
+- `promptBudget` 1600 → **1800**；`playbookBudget` 从硬编码 260 → **可配，默认 420**。
+- 非白名单准则渲染时超 **80 字**截断，并附 `cortex_playbook get <id>` 全文指针；白名单护栏始终全文。
+- 修复 `cortex_window` 用硬编码 260 渲染、与注入实际用 420 不一致（仪表报「45→2」而实际注入了 3 条）。
+- 线上验证：**1703/1800 完整**，准则 45 → 3（护栏 + 状态证据 + mojibake 条），42 条省略，八段全进。
 
-### Changed
-- **Real-life wording removed from CHANGELOG, source comments and fixtures.**
-  Quoted fragments from private conversations are gone; examples are abstract
-  ("a long truncated title") instead of copied text. Review attribution and
-  live-store counts are generalized, so this changelog no longer reads like a
-  private work log.
-- **Fixtures neutralized.** The health-theme, ocean-themed and character-name
-  fixtures are replaced with neutral topics; the transcript fixtures no longer
-  mirror anyone's real life.
-- **Neutral icon.** The embedded portrait is replaced with a plain node-graph
-  logo, saving about 32 KB twice (`icon.svg` and the sidebar icon in `client.js`).
-- **Tarball excludes `test/`** (`package.json.files`): smaller package, and the
-  largest audit surface moves out of the shipped artifact. Tests stay in the
-  repository and in CI.
-- Template diary/feeling wording no longer uses a water/whale metaphor.
+## 0.4.158-private — 2026-11-27
 
-### Verified
-- Unit: 520/520, twice.
-- Integration: 126/126.
-- Package scan: no names, local paths, credentials, real quotes or journal text.
+External evidence can now actually reach the reflection gate.
 
-## 0.4.146 — 2026-11-19
-
-First public release since 0.4.22: the same engine, a neutral public surface.
-
-### Changed
-- **Private surface removed from the published package.** Persona defaults stay
-  neutral (助手 / 你); a new optional `persona.description` config carries a custom
-  self-description for LLM prompts. The migration script that rewrote local
-  identity boundaries is gone — `bin/repair.mjs` covers the same data step.
-- **Test corpus and benches are neutralized in this pass.** Fixtures use generic
-  names and foods; persona defaults and local nicknames are out of the package.
-  (0.4.147 is the second pass that removes the remaining real-life wording from
-  this changelog and a few fixtures.)
-- **README states the real shipped numbers**: version 0.4.146, 520/520 unit tests,
-  DSH `>=0.2.1-rc.2 <0.5.0`.
-- `src/engines/narrative.js` strips the configured `persona.selfName` speaker
-  prefix instead of a hard-coded one; `src/self/alias.js` no longer ships a local
-  nickname in `DEFAULT_USER_ALIASES`.
+### Added
+- **`external-evidence.jsonl` as a fourth evidence source.** `collectEvidence()` reads
+  `dataRoot/external-evidence.jsonl` (override with `config.externalEvidenceFile`, `null` disables),
+  filters by window and scope, skips bad lines, and stays silent when the file is absent.
+  This is how failures that happen *outside* cortex — driver task failures, host crashes —
+  become evidence the reflection gate can see.
+- Wired into all three call sites: the reflect job handler, `service.reflect`, and `service.evidence`.
+- `subbrain/evidence/to-cortex.mjs` writes that file: reads driver `ledger.jsonl` and `today.json`,
+  normalises failed/timeout states, dedupes by id, dry-run by default, `--apply` to append.
+  It is the only writer, and it never touches anything else.
 
 ### Verified
-- Unit: 520/520, twice.
-- Integration: 116/126 — 10 pre-existing tool-contract/host-journey failures
-  (documentation lag and host fixtures, not this release); the emotion target
-  contract now passes, one more than 0.4.145.
+- New `test/unit/evidence-external.test.js` (2 cases): in-window line is picked up; out-of-window
+  line filtered; bad line skipped; missing file returns empty. Full suite 664/664.
+- Real run: current driver has no failed tasks → 0 signals, exit 0.
+
+## 0.4.157-private — 2026-11-27
+
+The subbrain gets its own authorship slot.
+
+### Added
+- **`author_kind = 'subbrain'`.** A trace is classified as subbrain-authored when
+  `scopeId === 'subbrain'`, `source` starts with `subbrain:`, or `metadata.subbrain === true`.
+  `cortex_write` accepts the value in its `authorKind` enum. This keeps the small-model's
+  output from masquerading as either the agent's own writing (`self`) or a captured turn
+  (`captured`) — which is exactly what the reflection gate needs in order not to let the
+  subbrain issue itself a licence.
+
+### Verified
+- `test/unit/author-kind.test.js` gains a subbrain case (5/5); full suite 662/662.
+
+## 0.4.156-private — 2026-11-27
+
+Engineering mode, and a threat detector that stops mistaking technical talk for danger.
+
+### Added
+- **`cortex_design`** (tool count 25): while ON, `coherence`/`safety` only rise and are floored
+  (0.3 / 0.2), and `energy` is not drained by work turns. Runtime switch — a restart returns to
+  `config.selfDesign.mode`. Config: `selfDesign: { mode, floorCoherence, floorSafety }`.
+- Floor-enforcement lives in `applyAppraisal`, so a state already flattened before the switch is
+  lifted back above the floor on the next turn.
+
+### Fixed
+- **Talking about safety was scored as being threatened.** `THREAT` included 隐私/密码/删除/清空/不许/停止,
+  so a night of discussing deletion mechanics, credential boundaries and attack surfaces drove
+  `safety` to 0. Those words are gone; a new `TOPIC` list (讨论/机制/设计/代码/架构/审计…) scales the
+  remaining threat signal to 0.3 instead of zero, so "the code has an attack" still counts.
+- `applyMood` accepts `freezeEnergy`, separating emotional drain from work volume.
+
+### Verified
+- New `test/unit/design-mode.test.js` (5 assertions across 4 tests); full suite 661/661.
+- Deployed smoke: 25 tools, config mode on, a technical turn leaves safety 0.70 / coherence 0.61 /
+  energy 0.60 untouched.
+
+### Notes
+- Rebuilt `package.json` from the 0.4.155 tarball after a PowerShell/UTF-8 round-trip corrupted it;
+  both workspace and deployed copies re-validated as parseable JSON.
+
+## 0.4.155-private — 2026-11-26
+
+Reflection now needs external evidence, and intentions are checked against what actually happened.
+
+### Added
+- **Reflection hard trigger.** A manual reflection (`service.reflect`, `cortex_reflect`, `POST /reflect`)
+  is refused with `no-external-evidence` unless something external justifies it: a correction
+  (`feedback` signal `incorrect`/`corrected`, or a trace flagged `metadata.correction`), a failed
+  job, or a commitment judged deviated with evidence. Scheduled consolidation (sleep, autonomy
+  tick, backfill) is explicitly exempt — those pass `trigger: 'auto'` / `'backfill'`.
+  A forced reflection is still allowed and the trace records `metadata.evidenceForced`.
+  Switch: `config.selfWrite.reflectionRequiresEvidence = false`.
+- **`cortex_intention`** — intent–result alignment. `claim` records what I said I would do;
+  `observe` records what actually happened plus the evidence. Nothing new in the schema: the
+  claim lives in `intentions.payload_json`, the actual + evidence + verdict in `result_json`.
+- `src/self/evidence.js` collects the three evidence classes (correction / failure / opposition)
+  for a window; it only reads.
+
+### Notes
+- Engine default trigger is `auto`; the gate sits at the manual boundary, so internal
+  consolidation paths and direct engine callers are unaffected.
+
+## 0.4.154-private — 2026-11-26
+
+Every trace can now say who wrote it — and self-writes are marked unconfirmed.
+
+### Added
+- **`author_kind` / `author_id` / `author_confidence`** on `traces`. Four kinds:
+  `captured` (a turn was captured), `self` (written by the agent: reflection, agency:inner,
+  policy, config, actor self/system), `imported` (shiori / import), `derived` (extractor).
+  Existing databases get the columns through `ensureTraceColumns()`; old rows default to
+  `captured` and nothing breaks.
+- **Pending marker for self-writes.** `author_kind = 'self'` traces carry
+  `metadata.pending = true` + `pendingSince`. No side table, no state machine — just a flag the
+  host or the user can act on. Switch: `config.features.pendingSelfWrites = false`.
+- **`scripts/backfill-author.mjs`** — dry-run by default, `--apply` to write, single transaction,
+  classification kept identical to the write path.
+- `cortex_audit` now reports the author distribution and how many self-writes are still pending.
+
+### Deliberately not done
+- Author fields **do not participate in retrieval scoring yet**. The point of this release is
+  clean data first; weights and a separate self-authored RRF channel come after an observation
+  window.
+
+### Verified
+- New `test/unit/author-kind.test.js` (4 cases) covering user capture, self write + pending,
+  reflection-from-user-turn → self, extractor → derived, shiori import → imported, explicit
+  override, the switch, and audit visibility.
+- Unit + integration: **653/653**, both in the workspace checkout and in the deployed copy.
+- Live data: 3093 rows classified to `captured 2796 · self 240 · imported 57`.
+
+### Fixed
+- Audit aliasing bug: `AS kind` collided with the `kind` column, so the author/stability
+  buckets were grouped by trace kind instead of by their own value.
+
+## 0.4.153-private — 2026-11-26
+
+The DSR initial-stability layer existed but was never wired; every memory started at 1 day.
+
+### Fixed
+- **`initialStability()` had zero call sites.** `TYPE_BASE_STABILITY` (identity 3650 days /
+  working 0.25 days) was dead weight: 3090 of 3091 live traces had `stability = 1`, so a
+  promise decayed exactly as fast as small talk. `createEncodeEngine` now computes the initial
+  value from kind/importance/salience/confidence/valence and passes it to `traces.insert`.
+  Switch: `config.dsr.initialStability = false` restores the old behaviour without touching data.
+- **Store kinds had no DSR type.** Without a map, `promise` fell back to the episodic base
+  (2.5 days). New `DSR_TYPE_BY_KIND` / `dsrTypeForKind()`: identity → identity, promise /
+  decision / preference / instruction / milestone → semantic, reflection → reflective,
+  skill → procedural, utterance / observation / emotion / task / plan → episodic.
+- **`source` was a copy of `actor`.** `input.source || input.actor` made 20% of live rows
+  (`628/3091`) carry `source = actor`; it is now `input.source ?? null`. Explicit sources
+  (`host:turn`, `extractor`, `cortex:llm`, scheduler) are unaffected.
+
+### Added
+- **`cortex_audit`** — read-only audit: facts past `valid_to` still active, same-subject
+  multiple active values, open disputes, zombie traces never recalled, DSR archive candidates,
+  orphan traces, stability distribution. SELECT only; never writes.
+- **`scripts/backfill-stability.mjs`** — dry-run by default, `--apply` to write. Only rows with
+  `stability = 1`, single transaction, appends one `audit` row, never touches `content` or the
+  event hash chain.
+
+### Verified
+- Unit + integration: **649/649**. The 11 long-standing red tests were stale expectations, not
+  regressions, and are now aligned: alias already prints 「你」 not 「用户」, `cortex_inhibition`
+  was missing from the registry list, reflect wording changed, health reports an LLM-off warn.
+- Live data: 3090 rows backfilled, `stability` distribution `=1 × 3090` →
+  `<7d 2495 · 7–30d 254 · ≥30d 342`. Snapshot backups kept before both steps.
+
+### Notes
+- `sourceReliability` still defaults to 1 (no reliability source yet) — wire it once
+  `author_confidence` exists.
+- `src/host/scheduler.js` reads `event.source`, but `events` has no such column (the value lives
+  in `payload_json`). Suspected wrong field; left for the next batch.
 
 ## 0.4.145 — 2026-11-18
 
@@ -99,7 +226,7 @@ The quoted seed topic still came from the captured title.
 
 ### Fixed
 - **The seed topic reads content too.** `cleanTitle(seed.title || …)` still preferred the
-  40-char captured title, so a topic ended mid-sentence ("…某段被截断的长标题"). It now
+  40-char captured title, so a topic ended mid-sentence ("…我顺着review的线索挖"). It now
   takes `seed.content` first (quote marker and speaker prefix stripped), cuts at 60 chars on a
   punctuation boundary, and only falls back to the title when content is empty.
 - Carries 0.4.143's fix: the "> " quote marker is stripped from both body clauses and the
@@ -116,7 +243,7 @@ A quoted turn left a "> " marker in the paragraph topic.
 
 ### Fixed
 - **The quote marker is stripped from thread text and the seed topic.** A turn captured from
-  a quoted reply read as 「一段关于「> （某括号…）…」的经历」; `clean()` and `cleanTitle()` now
+  a quoted reply read as 「一段关于「> （…）…」的经历」; `clean()` and `cleanTitle()` now
   drop a leading "> " before the speaker prefix, so it never reaches the paragraph.
 
 ### Verified
@@ -214,7 +341,7 @@ The last truncation edge in the narrative pool.
 
 ### Fixed
 - **The 24h pass no longer caps at 300 rows.** A busy day already reaches ~320 active traces
-  in 24h (a production store: 315), so `around(24h)` with `limit 300` silently dropped the newest
+  in 24h (the production store: 315), so `around(24h)` with `limit 300` silently dropped the newest
   neighbours — exactly the ones a thread about "tonight" needs. Each pass now carries
   headroom above its own traffic: 24h → 600 rows, 72h → 1200, 7 days → 2000.
 - Live check after 0.4.137: the first two threads woven at 14:04:10 UTC had bullets from
@@ -348,7 +475,7 @@ Two idempotence-gate holes found by self-review right after 0.4.132 shipped.
 
 ## 0.4.132 — 2026-11-18
 
-Closes the four gaps 0.4.131 exposed on its first day in a production store.
+Closes the four gaps 0.4.131 exposed on its first day in the production store.
 
 ### Fixed
 - **A dry run is recorded as `preview`, not `degraded`/`applied`.** 0.4.131 made preview rows
@@ -380,7 +507,7 @@ Consolidation stops asking the one question it can never answer differently.
 ### Fixed
 - **Candidate selection ranks the other end of the store.** 0.4.116→0.4.130 sorted active
   traces by importance descending, so every run handed the model the batch its own prompt
-  protects (99% of a production store is >= 0.7 and the top slice is all 1.0) and the only
+  protects (99% of the production store is >= 0.7 and the top slice is all 1.0) and the only
   possible answer was keep. Candidates now rank: no summary cites the trace yet → not shown
   to the model in the last 24h → lowest importance, oldest first. Asked traces sink instead
   of disappearing, so a fully asked pool rotates back over the stale end.
@@ -391,7 +518,7 @@ Consolidation stops asking the one question it can never answer differently.
   decisions were all keep used to burn a fresh LLM call every 30 minutes on an identical
   input. A rejected batch is still retried — that was the model's own bad output.
 - **`health` compares FTS rows per scope.** It counted the global traces against the whole
-  FTS index, so any second scope (`agency` in a production store) produced a permanent FTS_DRIFT
+  FTS index, so any second scope (`agency` in the production store) produced a permanent FTS_DRIFT
   warning for exactly those rows.
 - **`maintain()` no longer closes a dispute while both facts are `disputed`.** `disputed` is
   not "not active"; the old condition resolved the dispute and left the facts unqueryable
@@ -466,7 +593,7 @@ the 0.4.116→0.4.128 chain. No new features.
   reach the tail — 851 non-reflection traces exceed 20 windows × 40. `backfillEpisodes`
   now accepts `since` (the previous batch's `until`), the tool exposes it, and the ceiling
   is raised to 64.
-- **Same-millisecond windows made the 0.5 coverage bar fragile.** A production store's first
+- **Same-millisecond windows made the 0.5 coverage bar fragile.** The production store's first
   window contains 51 traces sharing one timestamp (bulk import) while reflect samples 24,
   so coverage = 24/51 ≈ 0.47 — below the bar, meaning a re-run would write a duplicate.
   Resume (`since`) removes that path; the coverage bar stays as a second guard.
@@ -582,7 +709,7 @@ the 0.4.116→0.4.128 chain. No new features.
   `sourceIds` stays within the existing 24-source budget (`maxSources` clamp 1–40 is
   respected by construction).
 
-### Verified on a production store (read-only copy)
+### Verified on the production store (read-only copy)
 - `windowSize 40, maxWindows 6` → planned 6 windows, covering 1970-01-01 → 2026-11-12
   (the first 240 traces). To reach the compressible subset's ~60% the plan needs roughly
   20–24 windows, matching the reviewer's estimate.
@@ -623,7 +750,7 @@ the 0.4.116→0.4.128 chain. No new features.
 - The preview threshold is a parameter (`coverageThreshold`, clamped 0.2–0.9) instead of a
   hardcoded 0.35, and is echoed back in the report.
 
-### Verified on a production store (read-only copy)
+### Verified on the production store (read-only copy)
 - active 945 · summaryCovered 423 · **factCovered 67** · both 52 · pool 67 · strongPool 52
 - r p50 0.022 / p90 0.537, spread 0.515 · **`usable: true`**
 - First time the gate opened: fixing the fact fields lifted fact coverage from 6 to 67 rows.
@@ -650,7 +777,7 @@ the 0.4.116→0.4.128 chain. No new features.
 - `reason` is evaluated as `no_signal → empty_pool → flat`; the tool default is now 5000
   (it was still 500, silently truncating).
 
-### Verified on a production store
+### Verified on the production store
 - active 942 · summaryCovered 423 · factCovered 6 · both 5 · pool 6 · strongPool 5
 - r p50 0.02 / p90 0.048, spread 0.028 → **`reason: flat`, `usable: false`**
 - So the pool is no longer structurally empty, but the signal is still too thin: the next
@@ -678,7 +805,7 @@ the 0.4.116→0.4.128 chain. No new features.
   `scanned`, so the 500-row truncation cannot hide the store size; the protection line
   is now the same `max(0.9, min(0.95, p75))` as consolidation.
 
-### Verified on a production store (read-only copy)
+### Verified on the production store (read-only copy)
 - active 940 · skipped 293 protected / 179 recent · scored 461 · 5 summaries
 - r p50 **0.041** / p75 0.059 / p90 0.088, spread 0.047 · best row **0.33**
 - **`reason: flat`** — with the honest scorer the current summaries really do cover very
@@ -699,7 +826,7 @@ the 0.4.116→0.4.128 chain. No new features.
   accessed ones (`last_access_at` within 30 days) are skipped, then the r distribution
   (p50/p75/p90) and the would-be cut list are reported. It writes nothing.
 
-### Verified on a production store (read-only copy via `VACUUM INTO`)
+### Verified on the production store (read-only copy via `VACUUM INTO`)
 - 939 active · skipped 293 protected / 178 recent · 461 scored · 5 summaries
 - r p50 0.472 / p75 0.481 / p90 0.494; **spread 0.013 < 0.05 → `usable: false`, pool 0**
 - Conclusion: the coverage signal is not usable yet. Per the design, 0.4.117 (gray-zone
@@ -762,7 +889,7 @@ the 0.4.116→0.4.128 chain. No new features.
 ## 0.4.113 — 2026-11-16
 
 ### Changed
-- **Dedupe may merge traces that sit on the protection line.** A production store has 75% of
+- **Dedupe may merge traces that sit on the protection line.** The production store has 75% of
   active traces at importance ≥ 0.95, so "two protected members" is the normal case and
   the old rule dropped every group — dedupe could not merge a single pair. Since dedupe
   has already proved the members are near-duplicates (Jaccard ≥ threshold) and
@@ -1000,7 +1127,7 @@ the 0.4.116→0.4.128 chain. No new features.
   consolidation records `llm-empty:<reason>`. When the slim retry already ran and
   still came back empty the label is `llm-empty-retry:<reason>`, so "retried and
   still empty" is no longer indistinguishable from "empty on the first try".
-  (Both P2s from the 0.4.101 review.)
+  (Both P2s from review's 0.4.101 review.)
 - `health` matches the `llm-empty%` family and reports the reason buckets, so one
   glance shows whether the fix is about prompt size, purpose, or wiring.
 
@@ -1012,7 +1139,7 @@ the 0.4.116→0.4.128 chain. No new features.
 ## 0.4.101 — 2026-11-16
 
 ### Changed
-- **Consolidation retries once with a slimmer prompt.** A production store's payload
+- **Consolidation retries once with a slimmer prompt.** The production store's payload
   averages ~5k characters; when the first call comes back empty and the payload
   exceeds 4000 chars, it retries with the top 10 items and 220-char contents. A
   successful retry is recorded as `llm-retry` in the model column, so the extra
@@ -1030,7 +1157,7 @@ the 0.4.116→0.4.128 chain. No new features.
 ### Fixed
 - **`labelEntities` still returned the old `no-llm` skip label.** It now returns
   `no-llm-adapter`, matching `consolidation.run`, so one word no longer covers two
-  different failures. (P3 from the 0.4.98 review; the historical rows stay
+  different failures. (P3 from review's 0.4.98 review; the historical hundreds of rows stay
   as they are.)
 
 ### Verified
@@ -1060,7 +1187,7 @@ the 0.4.116→0.4.128 chain. No new features.
 
 ### Fixed
 - **`no-llm` was two different failures under one label.** A missing adapter and an
-  adapter that answered nothing both recorded `no-llm`, so the unexpected rows gave no
+  adapter that answered nothing both recorded `no-llm`, so the hundreds of rows gave no
   clue which one to fix. They are now `no-llm-adapter` and `llm-empty`, and
   `health` warns `LLM_EMPTY` when ≥5 empty answers pile up within 6 hours.
 
@@ -1132,7 +1259,7 @@ the 0.4.116→0.4.128 chain. No new features.
   when it changed nothing; changed passes behave exactly as before.
 
 ### Why
-- A production store still holds only the 08:24:56Z row (9 keys, no `ms`): no passing
+- The production store still holds only the 08:24:56Z row (9 keys, no `ms`): no passing
   `maintain` has actually changed anything since 0.4.89, and the "过期意图 1 条" in
   the 0.4.93 install was `repair`, not `maintain`. Without this change the first
   real timing sample could stay missing for days.
@@ -1150,7 +1277,7 @@ the 0.4.116→0.4.128 chain. No new features.
   fast pass within minutes and the warning effectively never fired — defeating the
   whole point of adding it in 0.4.86. It now evaluates the newest pass *and* the
   last pass that changed anything, warns on the slowest, and reports that pass's
-  timestamp alongside its duration. (Found by review against a production store.)
+  timestamp alongside its duration. (Found by review against the production store.)
 
 ### Verified
 - `maintain-duration.test.js` (7 cases): a fake 8500ms audit row followed by a fast
@@ -1201,7 +1328,7 @@ the 0.4.116→0.4.128 chain. No new features.
   has run for hours".
 - `health` exposes `maintainLastChanged` (that audit row) for tooling, and
   `maintainReport()` carries `passAt` from `detail.at` so the comparison uses the
-  pass's own timestamp rather than the row's write time. (Review suggestion.)
+  pass's own timestamp rather than the row's write time. (Suggestion from review.)
 
 ### Verified
 - `maintain-duration.test.js` (5 cases): a 6-hour-old row with `working: 7` plus a
@@ -1216,7 +1343,7 @@ the 0.4.116→0.4.128 chain. No new features.
   row predated `ms`, `health` kept that row's counts and borrowed the latest
   pass's duration — a combination no single run produced. `lastMaintain` is now a
   full report snapshot and `health` falls back to it wholesale (counts and duration
-  from the same pass). (Review finding.)
+  from the same pass). (Review finding from review.)
 
 ### Note
 - The displayed "上次维护" time still comes from the audit row's write time rather
@@ -1238,7 +1365,7 @@ the 0.4.116→0.4.128 chain. No new features.
   no row existed — i.e. the warning worked on idle passes and failed exactly when
   maintenance did real work. Timing is now computed before the audit write, and
   `health` merges `ms` from the in-memory pass when the row lacks it.
-  (Found by review against a production store: the single `maintain.run` row had keys
+  (Found by review against the production store: the single `maintain.run` row had keys
   `aliases/at/disputes/errors/goalRounds/intentions/playbook/summaries/working`
   and no `ms`.)
 - `maintainSlowMs` is config (default 2000) instead of a hardcoded threshold.
@@ -1295,7 +1422,7 @@ the 0.4.116→0.4.128 chain. No new features.
 - **Sampling is stratified instead of pure top-k.** 60% of the source budget is
   filled by score, then the remaining slots are taken from the rest of the ranked
   list with a stride, so one loud strand of the day cannot occupy every slot.
-  (Suggested by review after measuring a production store: max pairwise jaccard is 0.37,
+  (Suggested by review after measuring the production store: max pairwise jaccard is 0.37,
   so the near-duplicate filter is a no-op there and the only real levers left are
   the caps and the sampling strategy.)
 - The composed `一句话` line now uses the first two **distinct** bullets (two
@@ -1361,7 +1488,7 @@ the 0.4.116→0.4.128 chain. No new features.
   the stored source ids to prove it.
 - The dense-day follow-up thresholds moved into config:
   `reflectFollowUpMin` (default 150) and `reflectFollowUpGapHours` (default 6).
-  (Review finding.)
+  (Review finding from review.)
 
 ### Verified
 - `reflect-phrasing.test.js`: first-person heading, `·` bullets with no
@@ -1382,7 +1509,7 @@ the 0.4.116→0.4.128 chain. No new features.
 - `reflect({ since, segment })`: explicit window start, default behaviour
   unchanged.
 - Extracted `isPerm()` in the tier code — the 0.8 threshold was duplicated three
-  times (review finding).
+  times (review finding from review).
 
 ### Verified
 - `auto-reflect.test.js`: 60 traces → episode 1; +7h with 160 new traces →
@@ -1398,7 +1525,7 @@ the 0.4.116→0.4.128 chain. No new features.
   *all* candidates, so 8 candidates with 6 of them at importance ≥ 0.8 produced 2
   cold rows and 0 hot ones. The cut now ranks inside the non-perm pool only
   (`relativeTotal = candidates − permCount`), and still requires ≥ 4 non-perm
-  candidates before splitting. (Review finding.)
+  candidates before splitting. (Review finding from review.)
 
 ### Verified
 - `tiers-gist.test.js`: 6 perm + 2 mid → 0 cold, 2 hot; 2 perm + 6 mid → 2 cold,
@@ -1449,7 +1576,7 @@ the 0.4.116→0.4.128 chain. No new features.
   lowest quarter of the current turn's candidates to `cold` (relative cut, at
   least 4 candidates), while keeping the absolute cutoff for genuinely small
   importance values. Fewer than 4 candidates means no relative split, so a tiny
-  recall never gets pushed into index-only. (Reported during review.)
+  recall never gets pushed into index-only. (Reported by review.)
 
 ### Verified
 - `tiers-gist.test.js` adds: 8 candidates all at 0.6 → the last 2 land in cold
@@ -1479,7 +1606,7 @@ the 0.4.116→0.4.128 chain. No new features.
   `共享实体` were unreachable branches). Now anything below 0.4 importance goes
   to `cold`, where the reason tells the reader whether fetching is worth it and
   the 120-char gist does not eat hot budget. Mid-importance hits stay hot.
-  (Review finding.)
+  (Review finding from review.)
 
 ### Verified
 - `tiers-gist.test.js` adds: importance 0.2 + vector → cold with `语义相近` and
@@ -1550,7 +1677,7 @@ the 0.4.116→0.4.128 chain. No new features.
   provenance survives. Dry runs report the clusters. Conservative on purpose.
 - The human-readable report now prints the dedupe line.
 
-### Measured on a production store
+### Measured on the production store
 - Pairwise episode similarity is 0.388 / 0.594 / 0.708 with overlap 0.553 / 0.627
   / 0.927 — the three old summaries share their **opening sentence** but not
   their bodies, so nothing is a true duplicate: `clusters: 0`. They stay; only
@@ -1585,7 +1712,7 @@ the 0.4.116→0.4.128 chain. No new features.
   period, then (with `--apply`) writes the value and marks the row
   `extractive-v2-recomputed`. Dry runs report `candidates / changed / sample`
   without touching a row. Deliberately *not* part of `maintain()`: this is a data
-  change and runs only through the repair backup gate. (Requested during review.)
+  change and runs only through the repair backup gate. (Requested by review.)
 
 ### Verified
 - `coverage-rewrite.test.js`: 2 important + 2 trivial traces, v1 summary covering
@@ -1615,7 +1742,7 @@ the 0.4.116→0.4.128 chain. No new features.
   it sits ~24h before the run; comparing it against `now - 24h` only matched at
   the instant of writing. The anchor is now the summary's own `createdAt` (with
   `periodEnd` as fallback), so "one episode per 24h window" actually holds.
-  (Review finding; the previous test passed only because its traces
+  (Review finding from review; the previous test passed only because its traces
   were all clustered at T0.)
 
 ### Verified
@@ -1632,7 +1759,7 @@ the 0.4.116→0.4.128 chain. No new features.
   roughly four overlapping episode summaries a day (the stored history already
   had near-duplicate rows). `maybeAutoReflect` now also skips when an existing
   episode summary starts inside that window (`skipped: 'covered'`). (Review
-  finding.)
+  finding from review.)
 
 ### Verified
 - `auto-reflect.test.js` gains "same window, 7 hours later → covered";
@@ -1646,7 +1773,7 @@ the 0.4.116→0.4.128 chain. No new features.
   changed from "share of traces sampled" to "share of importance sampled", so
   old rows are not comparable with new ones; new summaries now carry
   `model: 'extractive-v2-weighted'` instead of a schema migration. (Review
-  finding P2.)
+  finding P2 from review.)
 
 ### Verified
 - `reflect-coverage.test.js` asserts the marker is set. Suite: 378/378, twice.
@@ -1674,7 +1801,7 @@ the 0.4.116→0.4.128 chain. No new features.
   returns the newest 200 audit rows *overall* — with hundreds of `dream.run`
   rows a day, "24 hours" really meant about five hours. It now runs
   `SELECT COUNT(*) FROM audit WHERE action='trace.revive' AND at >= ?`, so the
-  cap is the full day as intended. (Review finding.)
+  cap is the full day as intended. (Review finding from review.)
 
 ### Verified
 - `test/unit/revive-on-read.test.js` gains a regression case: 3 revives, then
@@ -1770,7 +1897,7 @@ the 0.4.116→0.4.128 chain. No new features.
   harness automation, but they were captured like speech and then resurfaced in
   every recall block. They are now dropped at capture (`stripInjected` /
   `isInjectedNoise`), and `repair.mjs` archives the copies already stored
-  (4 rows on a production store, backed up first).
+  (4 rows on the production store, backed up first).
 
 ### Verified
 - `capture-filter.test.js` covers both shapes. Suite: 369/369, twice.
@@ -2088,7 +2215,7 @@ the 0.4.116→0.4.128 chain. No new features.
 ### Added
 - `bin/repair.mjs`: one-shot, idempotent offline repair for an existing store.
   Dry-run by default; `--apply` takes a `VACUUM INTO` backup first. It archives
-  goal-round traces (105 on a production store) and any remaining injected-context
+  goal-round traces (105 on the production store) and any remaining injected-context
   traces, collapses duplicate summaries, expires stale intentions, retires
   fragment playbook rules, closes both-invalidated disputes, and merges alias
   targets when `--user-address` is given. Supersedes `migrate-0.4.23.mjs`.

@@ -1,6 +1,7 @@
 import { hashText } from '../core/ids.js';
 import { clamp, nowIso } from '../core/time.js';
 import { estimateTokens } from '../memory/tokenizer.js';
+import { initialStability, dsrTypeForKind } from '../memory/dsr.js';
 import { CortexError, ERROR_CODES } from '../core/errors.js';
 import { scanText } from '../guardian/scanner.js';
 
@@ -76,6 +77,41 @@ export function createEncodeEngine({
   if (!events || !traces) throw new CortexError(ERROR_CODES.INVALID_INPUT, 'encode engine needs events and traces');
   const minChars = config.minContentChars ?? 2;
   const minCompression = config.minCompressionValue ?? 0.08;
+  // 2026-11-26 助手自改：DSR 初值层（initialStability + TYPE_BASE_STABILITY）
+  // 从落地起就有实现却从未接线，活库里 3088/3089 条 stability 恒为 1——
+  // identity/promise 与闲聊同速衰减。默认接线，可用 dsr.initialStability=false 单点关回旧行为。
+  const useInitialStability = config.dsr?.initialStability !== false;
+  const maximumStability = Number(config.dsr?.maximumStability) || 3650;
+  // 2026-11-26 助手自建：作者归属。只在写入时定，不参与检索打分——
+  // 先把「这条是谁写的」记准，再谈要不要按来源排序。
+  const markPendingSelfWrites = config.features?.pendingSelfWrites !== false;
+
+  const SELF_ACTORS = new Set(['self', 'system']);
+  const SELF_SOURCES = new Set(['agency:inner', 'policy', 'config']);
+
+  function classifyAuthor({ input, kind }) {
+    if (typeof input.authorKind === 'string' && input.authorKind) {
+      return { authorKind: input.authorKind, authorId: input.authorId ?? null, authorConfidence: input.authorConfidence ?? null };
+    }
+    const actor = String(input.actor ?? 'user');
+    const source = String(input.source ?? '');
+    const metadata = input.metadata && typeof input.metadata === 'object' ? input.metadata : {};
+    const authorId = actor;
+    // 2026-11-27：副脑产出走独立归属，和「我写的」「捕获的」分开。
+    if (metadata.subbrain === true || source.startsWith('subbrain:') || input.scopeId === 'subbrain') {
+      return { authorKind: 'subbrain', authorId: input.authorId ?? authorId, authorConfidence: input.authorConfidence ?? 0.6 };
+    }
+    if (metadata.imported === true || source.startsWith('shiori:') || source === 'import') {
+      return { authorKind: 'imported', authorId, authorConfidence: input.authorConfidence ?? 0.6 };
+    }
+    if (source === 'extractor' || metadata.derivedFrom) {
+      return { authorKind: 'derived', authorId, authorConfidence: input.authorConfidence ?? 0.7 };
+    }
+    if (SELF_ACTORS.has(actor) || SELF_SOURCES.has(source) || kind === 'reflection') {
+      return { authorKind: 'self', authorId, authorConfidence: input.authorConfidence ?? 0.7 };
+    }
+    return { authorKind: 'captured', authorId, authorConfidence: input.authorConfidence ?? (actor === 'user' ? 0.8 : 0.65) };
+  }
 
   function applyFacts(rawFacts, { scopeId, recordedAt, sourceEventId }) {
     const resolved = [];
@@ -161,7 +197,7 @@ export function createEncodeEngine({
       payload: {
         textHash: hashText(text),
         textLength: text.length,
-        source: input.source || input.actor || 'user',
+        source: input.source ?? null,
         kind: scored.kind,
         explicit,
       },
@@ -189,6 +225,29 @@ export function createEncodeEngine({
       return { skipped: true, reason: 'duplicate', event, trace: duplicate, facts: factsApplied, edgeCandidates };
     }
 
+    const confidence = input.confidence ?? (input.actor === 'user' ? 0.8 : 0.65);
+    const authorship = classifyAuthor({ input, kind: scored.kind });
+    const pending = authorship.authorKind === 'self' && markPendingSelfWrites;
+    const metadata = input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+      ? { ...input.metadata }
+      : {};
+    if (pending && metadata.pending !== false) {
+      metadata.pending = true;
+      metadata.pendingSince = recordedAt;
+    }
+    const stability = Number.isFinite(input.stability)
+      ? input.stability
+      : (useInitialStability
+        ? initialStability({
+          type: dsrTypeForKind(scored.kind),
+          importance: scored.importance,
+          salience: scored.salience,
+          confidence,
+          valence: scored.valence,
+          maximumStability,
+        })
+        : 1);
+
     const trace = traces.insert({
       scopeId,
       kind: scored.kind,
@@ -197,20 +256,24 @@ export function createEncodeEngine({
       summary: input.summary || null,
       keywords: input.keywords || [],
       tags: input.tags || [],
-      metadata: input.metadata && typeof input.metadata === 'object' ? input.metadata : {},
+      metadata,
       eventId: event.id,
       sessionId: input.sessionId || null,
       turnId: input.turnId || null,
       actor: input.actor || 'user',
-      source: input.source || input.actor || 'user',
+      source: input.source ?? null,
+      authorKind: authorship.authorKind,
+      authorId: authorship.authorId,
+      authorConfidence: authorship.authorConfidence,
       validAt: input.validAt || recordedAt,
       recordedAt,
       importance: scored.importance,
-      confidence: input.confidence ?? (input.actor === 'user' ? 0.8 : 0.65),
+      confidence,
       salience: scored.salience,
       valence: scored.valence,
       arousal: scored.arousal,
       sensitivity: sensitivity,
+      stability,
     });
 
     const resolvedFacts = applyFacts(input.facts, { scopeId, recordedAt, sourceEventId: event.id });
