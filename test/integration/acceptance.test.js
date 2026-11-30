@@ -268,7 +268,7 @@ test('journey 3: a debugging session is searchable by symptom and consolidates i
     assert.ok(feedback.trace.stability >= before.stability);
     assert.equal(harness.cortex.repos.feedback.list({ scopeId: 'global' }).length, 1);
 
-    const reflected = harness.cortex.reflect({ windowDays: 1, now: BASE_MS + 120_000 });
+    const reflected = harness.cortex.reflect({ windowDays: 1, now: BASE_MS + 120_000 , force: true});
     assert.equal(reflected.skipped, false);
     assert.ok(reflected.summary);
     assert.equal(reflected.summary.level, 'episode');

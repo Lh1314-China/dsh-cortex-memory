@@ -18,8 +18,8 @@ test('all tools are present and have text output', () => {
   try {
     const names = Object.keys(tools).sort();
     assert.deepEqual(names, [
-      'cortex_as_of', 'cortex_compress', 'cortex_consolidate', 'cortex_digest', 'cortex_emotion', 'cortex_evolve', 'cortex_feedback', 'cortex_forget', 'cortex_get', 'cortex_goal', 'cortex_guard', 'cortex_health', 'cortex_inhibition',
-      'cortex_life', 'cortex_playbook', 'cortex_reflect', 'cortex_search', 'cortex_self', 'cortex_tick', 'cortex_timeline', 'cortex_working', 'cortex_write',
+      'cortex_as_of', 'cortex_audit', 'cortex_compress', 'cortex_consolidate', 'cortex_design', 'cortex_digest', 'cortex_emotion', 'cortex_evolve', 'cortex_feedback', 'cortex_forget', 'cortex_get', 'cortex_goal', 'cortex_guard', 'cortex_health', 'cortex_identity', 'cortex_inhibition', 'cortex_intention',
+      'cortex_life', 'cortex_playbook', 'cortex_reflect', 'cortex_retag', 'cortex_search', 'cortex_self', 'cortex_tick', 'cortex_timeline', 'cortex_window', 'cortex_working', 'cortex_write',
     ]);
     for (const tool of Object.values(tools)) {
       assert.equal(tool.output.schema.required[0], 'text');

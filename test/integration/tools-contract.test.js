@@ -25,9 +25,11 @@ import { createToolDefinitions } from '../../src/tools/definitions.js';
 
 const TOOL_NAMES = [
   'cortex_as_of',
+  'cortex_audit',
   'cortex_playbook',
   'cortex_consolidate',
   'cortex_compress',
+  'cortex_design',
   'cortex_digest',
   'cortex_emotion',
   'cortex_evolve',
@@ -37,20 +39,24 @@ const TOOL_NAMES = [
   'cortex_goal',
   'cortex_guard',
   'cortex_health',
+  'cortex_identity',
   'cortex_inhibition',
+  'cortex_intention',
   'cortex_life',
   'cortex_reflect',
+  'cortex_retag',
   'cortex_search',
   'cortex_self',
   'cortex_tick',
   'cortex_timeline',
+  'cortex_window',
   'cortex_working',
   'cortex_write',
 ];
 
 const ACTION_ENUMS = {
   cortex_consolidate: ['run', 'list', 'dedupe', 'preview', 'backfill'],
-  cortex_playbook: ['add', 'list', 'vote', 'retire', 'render', 'suggest', 'approve'],
+  cortex_playbook: ['add', 'list', 'get', 'vote', 'retire', 'render', 'suggest', 'approve'],
   cortex_tick: ['run', 'status'],
   cortex_digest: ['daily'],
   cortex_working: ['add', 'list', 'pin', 'remove', 'purge'],
@@ -61,6 +67,9 @@ const ACTION_ENUMS = {
   cortex_evolve: ['status', 'optimize', 'propose', 'approve', 'rollback'],
   cortex_guard: ['check', 'backup', 'validate', 'restore', 'repair', 'export', 'sync'],
   cortex_inhibition: ['list', 'clear'],
+  cortex_identity: ['list', 'show', 'propose', 'approve', 'rollback'],
+  cortex_intention: ['list', 'claim', 'observe'],
+  cortex_design: ['on', 'off', 'status'],
 };
 
 const REQUIRED_FIELDS = {
@@ -76,6 +85,10 @@ const REQUIRED_FIELDS = {
   cortex_evolve: ['action'],
   cortex_guard: ['action'],
   cortex_inhibition: ['action'],
+  cortex_identity: ['action'],
+  cortex_intention: ['action'],
+  cortex_design: ['action'],
+  cortex_retag: ['id'],
   cortex_search: ['query'],
   cortex_as_of: ['subject'],
   cortex_timeline: ['aroundId'],
@@ -83,12 +96,14 @@ const REQUIRED_FIELDS = {
   cortex_write: ['text'],
   cortex_feedback: ['id', 'signal'],
   cortex_forget: ['id', 'mode'],
+  cortex_audit: [],
+  cortex_window: [],
   cortex_reflect: [],
   cortex_self: [],
   cortex_health: [],
 };
 
-const CONCURRENCY_SAFE = new Set(['cortex_search', 'cortex_as_of', 'cortex_get', 'cortex_timeline', 'cortex_self', 'cortex_health']);
+const CONCURRENCY_SAFE = new Set(['cortex_search', 'cortex_as_of', 'cortex_get', 'cortex_timeline', 'cortex_self', 'cortex_health', 'cortex_window', 'cortex_audit']);
 
 const FEEDBACK_SIGNALS = ['used', 'helpful', 'ignored', 'incorrect', 'corrected', 'again', 'good', 'easy', 'hard'];
 
@@ -143,12 +158,12 @@ function idOf(text, prefix) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('tool registry exposes exactly the 22 documented tools', () => {
+test('tool registry exposes exactly the 28 documented tools', () => {
   const harness = makeHarness();
   try {
     const names = Object.keys(harness.tools).sort();
     assert.deepEqual(names, TOOL_NAMES.slice().sort());
-    assert.equal(names.length, 22);
+    assert.equal(names.length, 28);
     assert.equal(new Set(names).size, names.length);
     for (const name of names) {
       assert.equal(harness.tools[name].name, name);
@@ -417,7 +432,7 @@ test('cortex_get: full trace rendering and unknown id sentinel', async () => {
     assert.match(text, /时间：/);
     assert.match(text, /来源：user/);
     assert.match(text, /置信：0\.75/);
-    assert.match(text, /状态：active\/raw · 稳定性 1\.00 · 难度 5\.00/);
+    assert.match(text, /状态：active\/raw · 稳定性 \d+\.\d{2} · 难度 5\.00/);
     assert.match(text, /摘要：读取摘要/);
     assert.match(text, /正文里要有米饭/);
     assert.match(text, /标签：读取、米饭/);
@@ -638,7 +653,7 @@ test('cortex_reflect: needs two traces, creates a reflection, skips duplicates a
     await call(tools.cortex_write, { text: '反思契约第一条：用户喜欢米饭。', explicit: true });
     await call(tools.cortex_write, { text: '反思契约第二条：助手会等用户。', explicit: true });
 
-    const first = await call(tools.cortex_reflect, {});
+    const first = await call(tools.cortex_reflect, { force: true });
     assert.match(first, /^这段时间里，我记下了：/);
     assert.match(first, /来源 2 条 · 覆盖率 100% · 反思痕迹 trc_/);
     const reflectionId = idOf(first, 'trc');

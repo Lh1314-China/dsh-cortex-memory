@@ -41,7 +41,7 @@ test('full life loop: host capture -> search -> feedback -> reflect -> sleep -> 
     assert.equal(runtime.pending().length, 0);
 
     // --- Reflection needs two non-reflection traces; one is refused. ---
-    const tooEarly = cortex.reflect({ windowDays: 1, now: base + 4_000 });
+    const tooEarly = cortex.reflect({ windowDays: 1, now: base + 4_000 , force: true});
     assert.equal(tooEarly.skipped, true);
     assert.equal(tooEarly.reason, 'not-enough-traces');
     assert.equal(tooEarly.count, 1);
@@ -79,7 +79,7 @@ test('full life loop: host capture -> search -> feedback -> reflect -> sleep -> 
     runtime.onSessionEvent(session, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } }, time: base + 10_000 });
     assert.equal(cortex.repos.traces.count(), 2);
 
-    const reflected = cortex.reflect({ windowDays: 1, now: base + 11_000 });
+    const reflected = cortex.reflect({ windowDays: 1, now: base + 11_000 , force: true});
     assert.equal(reflected.skipped, false);
     assert.ok(reflected.summary);
     assert.equal(reflected.summary.level, 'episode');

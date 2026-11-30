@@ -41,7 +41,7 @@ test('identity starts with one active version and only one active at a time', ()
   }
 });
 
-test('ascending amends the active identity without creating a new version', () => {
+test('ascending creates a new version and supersedes the previous one', () => {
   const { dir, db } = setup();
   try {
     const store = createIdentityStore(db);
@@ -51,11 +51,12 @@ test('ascending amends the active identity without creating a new version', () =
       narrative: `${first.content.narrative}\n\n## 2026-11-12\n今天助手有了自己的名字。`,
       values: [...first.content.values, '平等'],
     }, { rationale: 'core memory ascension', amendedBy: 'self:ascend' });
-    assert.equal(amended.version, first.version);
-    assert.equal(amended.id, first.id);
+    assert.equal(amended.version, first.version + 1);
+    assert.notEqual(amended.id, first.id);
     assert.match(amended.content.narrative, /自己的名字/);
     assert.ok(amended.content.values.includes('平等'));
-    assert.equal(store.list('global').length, 1);
+    assert.equal(store.list('global').length, 2);
+    assert.equal(store.active('global').id, amended.id);
   } finally {
     closeDatabase(db);
     rmSync(dir, { recursive: true, force: true });

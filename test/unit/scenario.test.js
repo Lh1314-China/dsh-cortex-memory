@@ -29,7 +29,7 @@ test('full life loop: capture, recall, feedback, reflect, sleep, develop', async
     const search = cortex.search('米饭');
     assert.ok(search.items.length >= 1);
     cortex.feedback({ traceId: search.items[0].id, signal: 'used', predicted: 0.7 });
-    const reflected = cortex.reflect({ windowDays: 1 });
+    const reflected = cortex.reflect({ windowDays: 1 , force: true});
     assert.ok(reflected.summary);
     const sleep = await cortex.life.sleep({ at: Date.parse('2026-11-11T23:00:00+08:00') });
     assert.ok(sleep.id);

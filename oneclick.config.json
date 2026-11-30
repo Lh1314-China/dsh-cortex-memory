@@ -1,0 +1,59 @@
+{
+  "name": "dsh-cortex-memory",
+  "version": "0.4.160",
+  "title": "Cortex Memory",
+  "summary": "本地优先的分层记忆引擎：情景/语义/程序记忆、时序事实、遗忘曲线、混合召回、自我状态、反思与受控进化，全部落在一个 SQLite 文件里。不联网。",
+  "capabilities": [
+    "分层记忆：工作记忆 / 情景痕迹 / 语义事实与反思摘要，按预算裁剪后注入",
+    "混合召回：FTS + 共现 + 可选向量；可以按时间问「当时是什么」",
+    "DSR 遗忘：长期不用的痕迹降权、可归档，但不静默删除",
+    "自我状态与窗口仪表：看清这轮注入了什么、裁掉了什么",
+    "反思、巩固、压缩、体检、只读审计",
+    "受控进化：只提案，approve 才生效，可回滚"
+  ],
+  "limits": [
+    "Node.js >= 24（用内置 node:sqlite，22 上要实验标志）",
+    "装完必须重启 DSH 才会出现 28 个 cortex_* 工具",
+    "手动反思需要外部证据（被纠正/失败/反对），否则返回 no-external-evidence；定时巩固不受此限",
+    "cortex_evolve 不会自己改配置，必须 approve",
+    "不联网；只有接 LLM 适配器（dsh-cortex-extractors）时才会调用你配置的模型"
+  ],
+  "coworkers": [
+    { "plugin": "dsh-cortex-extractors", "why": "可选：把痕迹自动抽取成事实三元组，cortex_as_of 才有东西可查" },
+    { "plugin": "dsh-shiori-bridge", "why": "桥管跨会话调度，Cortex 管记住上次聊到哪，两者不重叠" },
+    { "plugin": "dsh-powang", "why": "左脑管工程经验卡片，Cortex 管长期记忆，可并存" },
+    { "plugin": "dsh-whale-eyes", "why": "把「用户当时在用哪个应用」写成情景记忆的一部分" }
+  ],
+  "engines": [],
+  "next": "重启 DSH，然后在会话里说「记住这件事」或直接调 cortex_write / cortex_self。",
+  "tools": [
+    { "name": "cortex_write", "what": "写一条记忆痕迹，可带事实三元组" },
+    { "name": "cortex_search", "what": "混合召回：情景痕迹、事实、反思摘要" },
+    { "name": "cortex_get", "what": "读一条记忆全文与来源" },
+    { "name": "cortex_timeline", "what": "看某条记忆前后的时序邻居" },
+    { "name": "cortex_as_of", "what": "按时间点读事实：现在/当时/当时以为" },
+    { "name": "cortex_working", "what": "工作记忆：焦点、置顶、TTL" },
+    { "name": "cortex_goal", "what": "长期目标增删改查" },
+    { "name": "cortex_playbook", "what": "工作准则：加、投票、退役、渲染预算版" },
+    { "name": "cortex_intention", "what": "意图核对：claim 记下承诺，observe 核对结果" },
+    { "name": "cortex_self", "what": "自我状态：驱力、情绪、阶段、关系、待办" },
+    { "name": "cortex_window", "what": "窗口仪表：库多大、注入了什么、裁掉了什么" },
+    { "name": "cortex_identity", "what": "身份版本：propose/approve/rollback" },
+    { "name": "cortex_emotion", "what": "情绪：生成、识别、记录、态度、词表" },
+    { "name": "cortex_reflect", "what": "把一段窗口压成可追溯的反思摘要" },
+    { "name": "cortex_consolidate", "what": "合并重复痕迹（可 LLM，可 dry-run）" },
+    { "name": "cortex_compress", "what": "归档已被摘要覆盖的旧痕迹，可复活" },
+    { "name": "cortex_digest", "what": "生成每日记忆摘要" },
+    { "name": "cortex_life", "what": "日记、梦境、睡眠巩固" },
+    { "name": "cortex_health", "what": "体检：事件链、完整性、FTS、重复、矛盾、积压" },
+    { "name": "cortex_audit", "what": "只读审计：过期事实、僵尸痕迹、孤立痕迹" },
+    { "name": "cortex_guard", "what": "自检、备份、校验、恢复、修复、导出" },
+    { "name": "cortex_forget", "what": "归档或彻底删除一条记忆" },
+    { "name": "cortex_feedback", "what": "告诉系统一次召回是否有用" },
+    { "name": "cortex_inhibition", "what": "查看/清除检索抑制标记" },
+    { "name": "cortex_tick", "what": "跑一次自主 tick：只做安全动作，其余列提案" },
+    { "name": "cortex_evolve", "what": "受控进化：提案、批准、回滚" },
+    { "name": "cortex_design", "what": "工程模式开关（长任务时护住 coherence/safety）" },
+    { "name": "cortex_retag", "what": "只改标签/重要度，不动正文" }
+  ]
+}

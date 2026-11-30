@@ -587,7 +587,7 @@ test('POST /reflect creates a summary, then reports already-reflected and honour
     writeTrace(cortex, '第一条用于反思的记忆。', { title: '一' });
     writeTrace(cortex, '第二条用于反思的记忆。', { title: '二' });
 
-    const first = await post(handler, '/reflect', {});
+    const first = await post(handler, '/reflect', { force: true });
     const firstData = expectData(first, 'reflect first');
     assert.equal(firstData.skipped, false);
     assert.equal(typeof firstData.summary, 'object');
