@@ -1,8 +1,11 @@
-# dsh-cortex bundle patch.
+# dsh-cortex-memory bundle patch.
 # Host row + client panel. The engine owns its own data root (~/.dsh/cortex-memory),
 # never shiori's data.
+# 2026-12-03: entry name must match the published package name. It used to say
+# 'dsh-cortex' (the private package), so a standalone `npm i dsh-cortex-memory`
+# failed with ERR_MODULE_NOT_FOUND: Cannot find package 'dsh-cortex'.
 - insert:
     - id: dsh-cortex-memory
-      name: 'dsh-cortex'
+      name: 'dsh-cortex-memory'
       config: {}
 
