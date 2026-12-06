@@ -1,4 +1,4 @@
-import { hashText, traceId } from '../../core/ids.js';
+﻿import { hashText, traceId } from '../../core/ids.js';
 import { asJsonArray, asJsonObject, stableStringify } from '../../core/json.js';
 import { nowIso } from '../../core/time.js';
 import { ftsText, buildMatchQuery } from '../../memory/tokenizer.js';
@@ -31,6 +31,8 @@ const FIELD_MAP = Object.freeze({
   authorKind: 'author_kind',
   authorId: 'author_id',
   authorConfidence: 'author_confidence',
+  // 2026-12-05 助手：显式钉住。不进 FIELD_MAP 的话 update() 会静默忽略这个字段。
+  protected: 'protected',
   validAt: 'valid_at',
   recordedAt: 'recorded_at',
   lastAccessAt: 'last_access_at',
@@ -72,6 +74,8 @@ function rowToTrace(row) {
     authorKind: row.author_kind ?? 'captured',
     authorId: row.author_id ?? null,
     authorConfidence: row.author_confidence == null ? null : Number(row.author_confidence),
+    // 2026-12-05 助手：显式钉住标记（0/1）。老行默认 0。
+    protected: Number(row.protected ?? 0),
     validAt: row.valid_at,
     recordedAt: row.recorded_at,
     lastAccessAt: row.last_access_at,
@@ -97,6 +101,27 @@ function rowToTrace(row) {
 }
 
 export function createTraceRepository(db) {
+  // 2026-12-06 助手：跨 scope 行数计数（带 60 秒缓存）。
+  // searchFts 用它判断「全局候选池会不会把目标 scope 的行挤出去」（寒复核 A1）。
+  let scopeCountCache = { at: 0, total: 0, byScope: new Map() };
+  function countOtherScopes(scopeId) {
+    const now = Date.now();
+    if (now - scopeCountCache.at > 60_000) {
+      try {
+        const total = Number(db.prepare('SELECT COUNT(*) AS c FROM traces').get().c);
+        const byScope = new Map();
+        for (const row of db.prepare('SELECT scope_id, COUNT(*) AS c FROM traces GROUP BY scope_id').all()) {
+          byScope.set(row.scope_id, Number(row.c));
+        }
+        scopeCountCache = { at: now, total, byScope };
+      } catch {
+        scopeCountCache = { at: now, total: 0, byScope: new Map() };
+      }
+    }
+    if (!scopeCountCache.total) return null;   // 计数失败 → 走精确版
+    return Math.max(0, scopeCountCache.total - (scopeCountCache.byScope.get(scopeId) ?? 0));
+  }
+
   function syncFts(trace, { replace = true } = {}) {
     // trace_id is UNINDEXED in FTS5. Deleting by it on a brand-new insert scans
     // the whole index and makes bulk writes quadratic; only updates need delete.
@@ -195,10 +220,25 @@ export function createTraceRepository(db) {
   function list({ scopeId = 'global', state = null, limit = 50, offset = 0 } = {}) {
     const count = Math.max(1, Math.min(10000, Number(limit) || 50));
     const skip = Math.max(0, Number(offset) || 0);
+    // 2026-12-05 助手：recorded_at 并列时的顺序，原来是「表扫描顺序」这个副作用
+    // （加不加索引结果不同）。补 rowid DESC 把语义定死：同刻写入，后写的排前面。
     const rows = state
-      ? db.prepare('SELECT * FROM traces WHERE scope_id = ? AND state = ? ORDER BY recorded_at DESC LIMIT ? OFFSET ?').all(scopeId, state, count, skip)
-      : db.prepare('SELECT * FROM traces WHERE scope_id = ? ORDER BY recorded_at DESC LIMIT ? OFFSET ?').all(scopeId, count, skip);
+      ? db.prepare('SELECT * FROM traces WHERE scope_id = ? AND state = ? ORDER BY recorded_at DESC, rowid DESC LIMIT ? OFFSET ?').all(scopeId, state, count, skip)
+      : db.prepare('SELECT * FROM traces WHERE scope_id = ? ORDER BY recorded_at DESC, rowid DESC LIMIT ? OFFSET ?').all(scopeId, count, skip);
     return rows.map(rowToTrace);
+  }
+
+  // 2026-12-05 助手：writeInternal 每条写都要为「新鲜度」取最近 N 条文本，
+  // 原来走 list() → SELECT * + rowToTrace（JSON.parse metadata、构造 21 个对象）。
+  // 这里只取正文列（traces 表的列名是 content，不是 text —— 写错会直接抛
+  // "no such column: text"，然后被 writeInternal 的 catch 吞成空数组，
+  // 表现为「新鲜度永远算不出来」，不报错、只是悄悄退化）。
+  function recentTexts(scopeId = 'global', { limit = 20, excludeId = null } = {}) {
+    const count = Math.max(1, Math.min(200, Number(limit) || 20));
+    const rows = excludeId
+      ? db.prepare('SELECT content FROM traces WHERE scope_id = ? AND id <> ? ORDER BY recorded_at DESC, rowid DESC LIMIT ?').all(scopeId, excludeId, count)
+      : db.prepare('SELECT content FROM traces WHERE scope_id = ? ORDER BY recorded_at DESC, rowid DESC LIMIT ?').all(scopeId, count);
+    return rows.map((row) => String(row.content ?? ''));
   }
 
   function listSince(scopeId, sinceIso, { limit = 200, state = 'active' } = {}) {
@@ -255,22 +295,64 @@ export function createTraceRepository(db) {
     return result.changes > 0;
   }
 
-  function searchFts(query, { scopeId = 'global', limit = 30, includeArchived = false, soft = false } = {}) {
-    const match = buildMatchQuery(query, { soft });
+  function searchFts(query, { scopeId = 'global', limit = 30, includeArchived = false, soft = false, mode = 'or' } = {}) {
+    const match = buildMatchQuery(query, { soft, mode });
     if (!match) return [];
     const count = Math.max(1, Math.min(200, Number(limit) || 30));
     const stateClause = includeArchived ? "t.state IN ('active','archived')" : "t.state = 'active'";
-    const rows = db.prepare(`
-      SELECT t.*, bm25(traces_fts_index) AS fts_rank
-      FROM traces_fts_index
-      JOIN traces t ON t.id = traces_fts_index.trace_id
-      WHERE traces_fts_index MATCH ?
-        AND t.scope_id = ?
+    // 子查询里没有 t 别名，单独给一份无别名的写法
+    const stateBare = includeArchived ? "state IN ('active','archived')" : "state = 'active'";
+    // 2026-12-06 助手：原写法「FTS JOIN traces → ORDER BY bm25 → LIMIT」会把全部命中行
+    // （实测 122~1515 行）JOIN 出来再排序，33.7 ms/查询，约 90% 花在永远用不到的行上。
+    // 改成两段：FTS 内部先按 bm25 排序并截断候选池（1.8 ms），只 JOIN 这几十行（3.4 ms）。
+    //
+    // ⚠️ 2026-12-06 寒复核（A1）指出：池是按**全库** bm25 截的，之后才按 scope 过滤。
+    // 查少数派 scope（agency/engineering/minecraft）时，global 的大量命中会把池占满，
+    // 目标 scope 的行被挤出 → 返回条数骤降（实测 agency「cortex」14 → 2）。
+    // 所以池满且目标 scope 命中不足时，必须退回旧写法（慢一点，但不能漏）。
+    const pool = Math.max(200, count * 10);
+    const runPaged = () => db.prepare(`
+      SELECT t.*, f.r AS fts_rank
+      FROM (
+        SELECT rowid AS fr, bm25(traces_fts_index) AS r
+        FROM traces_fts_index
+        WHERE traces_fts_index MATCH ?
+        ORDER BY r ASC
+        LIMIT ?
+      ) f
+      JOIN traces_fts_index x ON x.rowid = f.fr
+      JOIN traces t ON t.id = x.trace_id
+      WHERE t.scope_id = ?
         AND ${stateClause}
-      ORDER BY fts_rank ASC
+      ORDER BY f.r ASC
       LIMIT ?
-    `).all(match, scopeId, count);
-    return rows.map((row) => ({ ...rowToTrace(row), ftsRank: Number(row.fts_rank ?? 0) }));
+    `).all(match, pool, scopeId, count).map((row) => ({ ...rowToTrace(row), ftsRank: Number(row.fts_rank ?? 0) }));
+    // 精确版：把 scope 过滤用 IN 下推进 FTS 子查询（先过滤再取前 pool 条），
+    // 少数派 scope 不会因为别的 scope 占满池而漏结果。实测与旧写法 Jaccard = 1.00。
+    const runExact = () => db.prepare(`
+      SELECT t.*, f.r AS fts_rank
+      FROM (
+        SELECT ft.rowid AS fr, bm25(traces_fts_index) AS r
+        FROM traces_fts_index ft
+        WHERE traces_fts_index MATCH ?
+          AND ft.trace_id IN (SELECT id FROM traces WHERE scope_id = ? AND ${stateBare})
+        ORDER BY r ASC
+        LIMIT ?
+      ) f
+      JOIN traces_fts_index x ON x.rowid = f.fr
+      JOIN traces t ON t.id = x.trace_id
+      ORDER BY f.r ASC
+      LIMIT ?
+    `).all(match, scopeId, pool, count).map((row) => ({ ...rowToTrace(row), ftsRank: Number(row.fts_rank ?? 0) }));
+
+    // 2026-12-06 寒复核（A1）：池是按全库 bm25 截的，之后才按 scope 过滤。
+    // 可证明安全的判据：目标 scope 的 top-count 若可能被挤出池，必须有 > pool-count+1 行
+    // 「别的 scope 且排名更靠前」的行；那些行全在其它 scope 里，所以
+    //   其它 scope 总行数 < pool - count + 1  ⇒  不可能挤出  ⇒  池版与旧写法等价。
+    // 否则走精确版（慢一点，但不错）。计数带 60 秒缓存，避免大库每次 COUNT 全表。
+    const others = countOtherScopes(scopeId);
+    if (others !== null && others < pool - count + 1) return runPaged();
+    return runExact();
   }
 
   function count({ scopeId = null, state = null } = {}) {
@@ -308,5 +390,22 @@ export function createTraceRepository(db) {
     `).all(scopeId, Math.max(1, Math.min(100, limit))).map((row) => ({ hash: row.hash, count: Number(row.c) }));
   }
 
-  return { insert, get, findByEvent, findByHash, list, listSince, range, update, touch, remove, searchFts, count, ftsCount, reindexFts, duplicateHashes };
+  // 2026-12-05 助手：检索里「每个候选按 id 取一次」是搜索第一大热点（CPU profile 22%）。
+  // 批量取 + Map，语义不变（同一条 SQL 换成 WHERE id IN (...)）。分块 400 保守避开变量上限。
+  function getMany(ids = []) {
+    const unique = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+    const out = new Map();
+    for (let i = 0; i < unique.length; i += 400) {
+      const chunk = unique.slice(i, i + 400);
+      const marks = chunk.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT * FROM traces WHERE id IN (${marks})`).all(...chunk);
+      for (const row of rows) {
+        const trace = rowToTrace(row);
+        if (trace) out.set(trace.id, trace);
+      }
+    }
+    return out;
+  }
+
+  return { insert, get, getMany, findByEvent, findByHash, list, listSince, range, update, touch, remove, searchFts, count, ftsCount, reindexFts, duplicateHashes, recentTexts };
 }

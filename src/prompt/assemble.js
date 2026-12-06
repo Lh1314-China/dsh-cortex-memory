@@ -1,4 +1,5 @@
 import { estimateTokens, truncate } from '../memory/tokenizer.js';
+import { deriveLane } from '../self/working.js';
 
 function section(title, body) {
   return body ? { title, text: `## ${title}\n${body}` } : null;
@@ -19,11 +20,8 @@ function joinSections(sections, budgetTokens) {
   const kept = [];
   // 2026-11-29 加：每段的预算明细 —— 「注入了什么」要能被数出来，而不是猜
   const details = [];
-  const pushRest = (from) => {
-    for (let j = from; j < flowing.length; j += 1) {
-      details.push({ title: flowing[j].title, tokens: estimateTokens(flowing[j].text), kept: false });
-    }
-  };
+  // 2026-12-04 修：原来任一段放不下就 pushRest + break，导致「超长段之后的一切全部消失」。
+  // 现在：放不下就整个跳过、继续试后面的小段，只有最后一段才截断吃满。
   for (let i = 0; i < flowing.length; i += 1) {
     const { title, text } = flowing[i];
     const cost = estimateTokens(text);
@@ -34,17 +32,16 @@ function joinSections(sections, budgetTokens) {
       continue;
     }
     const remaining = flowBudget - used;
-    if (remaining > 40) {
+    const isLast = i === flowing.length - 1;
+    if (isLast && remaining > 40) {
       // 2026-11-29 修：remaining 是 token，truncate 吃字符 —— 按 1.6 反算。
-      // 原来写 *2，等于给到 1.25 倍预算，真实注入会超预算（砚儿实测超 430 token）。
       kept.push(truncate(text, Math.max(40, Math.floor(remaining * 1.6))));
       used = flowBudget;
       details.push({ title, tokens: cost, kept: false, partial: true });
     } else {
+      // 跳过这一段（不截断、不 break），后面更小的段还有机会进来
       details.push({ title, tokens: cost, kept: false });
     }
-    pushRest(i + 1);
-    break;
   }
   for (const part of reserved) {
     kept.push(part.text);
@@ -56,7 +53,7 @@ function joinSections(sections, budgetTokens) {
     text: kept.join('\n\n'),
     used: totalUsed,
     budgetTokens,
-    // 2026-11-29 补：极端预算下尾注（reserve）本身可能超过总量，这里如实标记，
+    // 2026-11-29 补（review）：极端预算下尾注（reserve）本身可能超过总量，这里如实标记，
     // 不偷偷超、也不偷偷砍 —— 让仪表能看见「超了」。
     overspent: totalUsed > budgetTokens,
     truncated: details.some((d) => !d.kept),
@@ -93,19 +90,47 @@ export function assembleSystemPrompt(cortex, { budgetTokens = 1800, recall = '' 
     `情绪：valence ${snapshot.self.mood.valence.toFixed(2)} / arousal ${snapshot.self.mood.arousal.toFixed(2)} / energy ${snapshot.self.mood.energy.toFixed(2)}`,
     snapshot.emotion ? `情感：${snapshot.emotion}` : '',
   ].filter(Boolean).join('\n');
-  const workingText = snapshot.working?.length
-    ? snapshot.working.map((item) => `- ${item.pinned ? '[pin] ' : ''}${item.text}`).join('\n')
+  // 2026-12-04：工作记忆按 lane 分道注入。
+  // self（身份/情感/关系）和 life（生活日常）常驻；work（工程待办）只在工程模式出现。
+  // 动机：工程待办占满 700 token 的工作记忆，把技能/关系/意图整段挤出预算。
+  const laneOf = (item) => {
+    const lane = String(item.lane || '').toLowerCase();
+    if (lane === 'self' || lane === 'work' || lane === 'life') return lane;
+    // lane='auto' 的老行：和 store 用同一套推断（deriveLane），不抄第二份
+    return deriveLane(item.kind, item.text);
+  };
+  const laneItems = { self: [], work: [], life: [] };
+  for (const item of snapshot.working ?? []) laneItems[laneOf(item)].push(item);
+  const renderLane = (items) => (items.length
+    ? items.map((item) => `- ${item.pinned ? '[pin] ' : ''}${item.text}`).join('\n')
+    : '');
+  // 工程模式是 runtime 开关（cortex_design），config.selfDesign.mode 只做兜底。
+  // 不能写 ||：profile 里 selfDesign.mode: true 会让 cortex_design off 关不掉工程道。
+  const designMode = cortex.design?.status?.().mode ?? Boolean(cortex.config?.selfDesign?.mode);
+  const workingSelf = fit(renderLane(laneItems.self), cortex.config?.workingBudgetSelf ?? 400);
+  const workingLife = fit(renderLane(laneItems.life), cortex.config?.workingBudgetLife ?? 250);
+  const workingWork = designMode
+    ? fit(renderLane(laneItems.work), cortex.config?.workingBudgetWork ?? 800)
     : '';
-  const working = fit(workingText, cortex.config?.workingBudget ?? 700);
-  const goals = snapshot.goals?.length
+  const goals = fit(snapshot.goals?.length
     ? snapshot.goals.map((goal) => `- ${goal.title}（${Math.round(goal.progress * 100)}%）`).join('\n')
+    : '', cortex.config?.goalsBudget ?? 300);
+  const skillsText = snapshot.skills?.length
+    ? snapshot.skills.map((skill) => {
+        const src = Array.isArray(skill.sourceTraceIds) ? skill.sourceTraceIds.length : 0;
+        const mark = skill.state === 'candidate' ? `（候选${src ? `，${src} 条事件聚类` : ''}）` : '';
+        return `- ${skill.name}${mark}：${String(skill.intent ?? '').slice(0, 40)}`;
+      }).join('\n')
     : '';
-  const relationships = snapshot.relationships?.length
+  const relationshipsText = snapshot.relationships?.length
     ? snapshot.relationships.map((rel) => `- ${rel.target}：信任 ${Math.round(rel.trust * 100)}% / 在乎 ${Math.round(rel.care * 100)}%`).join('\n')
     : '';
-  const intentions = snapshot.intentions?.length
+  const intentionsText = snapshot.intentions?.length
     ? snapshot.intentions.map((item) => `- ${item.kind}：${item.reason ?? ''}`).join('\n')
     : '';
+  const skills = fit(skillsText, cortex.config?.skillsBudget ?? 200);
+  const relationships = fit(relationshipsText, cortex.config?.relationsBudget ?? 150);
+  const intentions = fit(intentionsText, cortex.config?.intentionsBudget ?? 100);
   const playbook = cortex.playbook?.render?.({
     budget: cortex.config?.playbookBudget ?? 420,
   });
@@ -116,10 +141,14 @@ export function assembleSystemPrompt(cortex, { budgetTokens = 1800, recall = '' 
     section('自我叙事（长期）', identityText),
     section('当前自我状态', selfText),
     section('工作准则（L1.5，可过期）', playbookText),
-    section('工作记忆', working),
+    section('工作记忆（自己）', workingSelf),
+    section('工作记忆（生活）', workingLife),
+    // 2026-12-04：工程道放最后——技能/关系/意图比工程待办更该先占预算。
     section('当前目标', goals),
+    section('技能（可复用做法）', skills),
     section('关系模型', relationships),
     section('待处理意图', intentions),
+    designMode ? section('工作记忆（工程）', workingWork) : null,
     recall ? { title: '召回块', text: recall } : null,
     {
       title: '尾注',
@@ -127,5 +156,5 @@ export function assembleSystemPrompt(cortex, { budgetTokens = 1800, recall = '' 
       reserve: true,
     },
   ];
-  return { ...joinSections(sections, budgetTokens), budgetTokens };
+  return { ...joinSections(sections, budgetTokens), budgetTokens, playbookIds: playbook?.ids ?? [] };
 }

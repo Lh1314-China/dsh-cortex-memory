@@ -122,11 +122,30 @@ export function createHealthEngine({
           at: dream.at,
           status: dream.status,
           error: dream.error ?? null,
-          decisions: (() => { try { return JSON.parse(dream.decisions_json ?? '[]').length; } catch { return 0; } })(),
+          // 2026-12-06 助手（寒复核 D1）：dream_runs 超龄后会被压成摘要对象
+          // {"n":N,"byAction":{...},"applied":M}，不再是数组。这里两种形状都要认，
+          // 否则摘要行会让 length 变成 undefined、filter 抛错被 catch 吞掉（静默错数据）。
+          decisions: (() => {
+            try {
+              const x = JSON.parse(dream.decisions_json ?? '[]');
+              return Array.isArray(x) ? x.length : Number(x?.n ?? 0);
+            } catch { return 0; }
+          })(),
           // `status: applied` with every decision `keep` and `applied: 0` is a
           // no-op, not a consolidation. Keep the count so a reader can tell.
-          keep: (() => { try { return JSON.parse(dream.decisions_json ?? '[]').filter((item) => item?.action === 'keep').length; } catch { return 0; } })(),
-          applied: (() => { try { return JSON.parse(dream.applied_json ?? '[]').length; } catch { return 0; } })(),
+          keep: (() => {
+            try {
+              const x = JSON.parse(dream.decisions_json ?? '[]');
+              if (Array.isArray(x)) return x.filter((item) => item?.action === 'keep').length;
+              return Number(x?.byAction?.keep ?? 0);
+            } catch { return 0; }
+          })(),
+          applied: (() => {
+            try {
+              const x = JSON.parse(dream.applied_json ?? '[]');
+              return Array.isArray(x) ? x.length : Number(x?.n ?? 0);
+            } catch { return 0; }
+          })(),
         } : null,
         sleep: sleep ? {
           at: sleep.at,

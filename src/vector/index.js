@@ -34,6 +34,15 @@ export function createVectorIndex({
   externalAnnOptions = {},
   logger = null,
   queueMaxAttempts = 4,
+  // 2026-12-06 助手：默认 20 万条（175 条/天 ≈ 3.1 年）。
+  // 这个值以内**不做任何截断**，召回 = 100%；超过之后才会窗口化，且 status 里必须可见。
+  // 依据：真库实测的窗口-召回曲线（cap 2000/3113 = 79%、cap 1000 = 40%）——
+  // 截断的代价是远期记忆直接搜不到，所以默认要给足。
+  scanCap = 200000,
+  scanMaxRows = 2000000,
+  // 默认不早停：召回优先。要拿速度换召回时显式打开。
+  scanEarlyStop = false,
+  scanStrongScore = 0.45,
 } = {}) {
   if (!db || !embedder) throw new Error('vector index needs db and embedder');
   const effectiveModel = model ?? embedder.model ?? 'unknown';
@@ -169,6 +178,10 @@ export function createVectorIndex({
     return db.prepare('DELETE FROM embeddings WHERE trace_id = ?').run(traceId).changes > 0;
   }
 
+  // 2026-12-06 助手：记录最近一次精确扫描实际扫了多少条（窗口截断可观测，
+  // 不然「窗口外的记忆搜不到」会变成静默行为）。
+  let lastScan = null;
+
   function status() {
     const row = db.prepare('SELECT COUNT(*) AS c FROM embeddings').get();
     return {
@@ -179,6 +192,18 @@ export function createVectorIndex({
       queue: { pending: pending.size, failed: failed.size, maxAttempts },
       ann: ann ? { enabled: true, engine: annEngine === 'nsw' ? 'nsw' : 'hnsw', size: ann.size(), min: annMinCount, built: annBuilt } : { enabled: false },
       externalAnn: externalAnn ? { enabled: true, endpoint: externalAnn.endpoint } : { enabled: false },
+      scan: {
+        cap: lastScan?.cap ?? Math.max(100, Math.min(2000000, Number(scanCap) || 20000)),
+        max: lastScan?.max ?? Math.max(100, Math.min(5000000, Number(scanMaxRows) || 2000000)),
+        scanned: lastScan?.scanned ?? null,
+        stoppedEarly: lastScan?.stoppedEarly ?? null,
+        earlyStop: lastScan?.earlyStop ?? (scanEarlyStop === true),
+        hits: lastScan?.hits ?? null,
+        at: lastScan?.at ?? null,
+      },
+      // 2026-12-06：同步 search() 在 async embedder 下会跳过语义通道 —— 这里如实报出来，
+      // 而不是让调用方以为「查过了，0 条」。null 表示最近一次同步调用没有跳过。
+      syncSkip: lastSyncSkip,
     };
   }
 
@@ -205,22 +230,68 @@ export function createVectorIndex({
         }
       }
     }
-    const rows = db.prepare(`
-      SELECT e.trace_id, e.vector, e.model, e.dim, t.importance, t.confidence
+    // 2026-12-06 助手：纯 JS 的浮点扫描实测约 600 MFLOP/s（200k×1024 点积 = 337ms）。
+    // 硬截「最近 N 条」会直接把远期记忆的语义召回砍掉（真库实测：cap 2000/3113 召回 79%，
+    // cap 1000 只有 40%）—— 对「几十年连续自我」是硬伤。
+    // 改成**渐进扫描**：按「最近优先」流式读，扫到 softCap 时若命中已够（>= minHits）就停；
+    // 不够就继续往后扫（单次遍历，不重复扫），直到命中够或扫完。
+    // 典型查询停在 2 万条（≈53ms），弱查询才付全量代价（200k ≈ 546ms），召回不丢。
+    const softCap = Math.max(100, Math.min(2000000, Number(scanCap) || 20000));
+    const hardCap = Math.max(softCap, Math.min(5000000, Number(scanMaxRows) || 2000000));
+    const minHits = Math.max(5, Math.min(200, Number(limit) || 20));
+    const earlyStop = scanEarlyStop === true;
+    const strongScore = Math.max(0, Math.min(1, Number(scanStrongScore) || 0.45));
+    const stmt = db.prepare(`
+      SELECT e.trace_id, e.vector
       FROM embeddings e JOIN traces t ON t.id = e.trace_id
       WHERE t.scope_id = ? AND ${stateClause} AND e.model = ? AND e.dim = ?
-    `).all(scopeId, effectiveModel, effectiveDim);
+      ORDER BY t.recorded_at DESC, t.rowid DESC
+    `);
     const hits = [];
-    for (const row of rows) {
-      const score = cosine(queryVector, fromBlob(row.vector));
-      if (score < minScore) continue;
-      hits.push({ traceId: row.trace_id, score: Math.round(score * 10000) / 10000 });
+    let scanned = 0;
+    let stoppedEarly = false;
+    let bestScore = -1;
+    // 2026-12-06 助手 + 寒复核（C1/C2）：
+    //   C1 —— 原来 `scanned > softCap && scanned % softCap === 0` 第一次成立在 **2×softCap**，
+    //         不是 softCap（检查点错位）。现在改成 `scanned === softCap` 就检查一次。
+    //   C2 —— `bestScore >= 0.45` 对 bge-m3 几乎恒真（寒实测 40/40 查询的 bestScore 都 >= 0.688），
+    //         于是早停永远触发、远期记忆被截断。所以**默认关闭早停**（召回优先）：
+    //         扫到 hardCap 为止（默认 200 万条）；要换速度就显式开 earlyStop。
+    const it = stmt.iterate(scopeId, effectiveModel, effectiveDim);
+    try {
+      for (const row of it) {
+        scanned += 1;
+        const score = cosine(queryVector, fromBlob(row.vector));
+        if (score > bestScore) bestScore = score;
+        if (score >= minScore) hits.push({ traceId: row.trace_id, score: Math.round(score * 10000) / 10000 });
+        if (earlyStop && (scanned === softCap || (scanned > softCap && scanned % softCap === 0))) {
+          if (hits.length >= minHits && bestScore >= strongScore) { stoppedEarly = true; break; }
+        }
+        if (scanned >= hardCap) { stoppedEarly = true; break; }
+      }
+    } finally {
+      // 提前 break 后显式收尾，别把游标留在半开状态（寒 Q1 建议）
+      try { if (typeof it.return === 'function') it.return(); } catch { /* ignore */ }
     }
+    lastScan = { cap: softCap, max: hardCap, scanned, stoppedEarly, earlyStop, hits: hits.length, bestScore: Math.round(bestScore * 1000) / 1000, at: Date.now() };
     return hits.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.min(200, limit)));
   }
 
+  // 2026-12-06 三方复核（砚 P0-1 / 寒 P0-2 / 允 P0-1 三人都点到同一处）：
+  // 同步 search() 在 async embedder 下直接 return []，调用方看到的是「成功、0 条」，
+  // 会往「记忆里没有」方向排查。现在把「跳过」记下来，让 retrieve / status 能看见。
+  let lastSyncSkip = null;
+
   function search(query, options = {}) {
-    if (embedder.kind === 'openai-embedding' || embedder.async === true) return [];
+    if (embedder.kind === 'openai-embedding' || embedder.async === true) {
+      lastSyncSkip = {
+        reason: 'async-embedder-requires-searchAsync',
+        at: Date.now(),
+        text: String(query ?? '').slice(0, 120),
+      };
+      return [];
+    }
+    lastSyncSkip = null;
     const text = String(query ?? '').trim();
     if (!text) return [];
     return searchWithVector(embedder.embed(text), options);

@@ -278,5 +278,40 @@ export function createFactRepository(db) {
       }));
   }
 
-  return { get, resolve, queryAt, queryBeliefAt, list, invalidate, disputes, overlapping };
+  // 2026-12-05 助手：检索每轮只需要「已失效事实来自哪些事件」，原来却拉最多 2000 行
+  // 完整事实再逐行 rowToFact（JSON 全解析）——CPU profile 里占搜索总时间 10.9%。
+  // 这里只取一列，语义完全等价（同一 where、同一 limit），没有缓存陈旧风险。
+  function invalidatedEventIds(scopeId = 'global', { limit = 2000 } = {}) {
+    const count = Math.max(1, Math.min(10000, Number(limit) || 2000));
+    const rows = db.prepare(
+      "SELECT DISTINCT source_event_id FROM facts WHERE scope_id = ? AND status = 'invalidated' AND source_event_id IS NOT NULL LIMIT ?",
+    ).all(scopeId, count);
+    return rows.map((row) => row.source_event_id);
+  }
+
+  // 2026-12-06 助手：graph.loadAdjacency 每次 search 都要 500 条事实来建邻接图，
+  // 但只用 subject/object/predicate/confidence/status/有效期这 7 个字段。
+  // 原来走 SELECT * + rowToFact（含 JSON 解析），profile 里 facts.list 占搜索 19.8%（23 ms/查询）。
+  function briefList({ scopeId = 'global', limit = 500 } = {}) {
+    const count = Math.max(1, Math.min(10000, Number(limit) || 500));
+    return db.prepare(`
+      SELECT id, subject_id, predicate, object_id, confidence, status, valid_from, valid_to, source_event_id
+      FROM facts
+      WHERE scope_id = ?
+      ORDER BY valid_from DESC
+      LIMIT ?
+    `).all(scopeId, count).map((row) => ({
+      id: row.id,
+      subjectId: row.subject_id,
+      predicate: row.predicate,
+      objectId: row.object_id,
+      confidence: row.confidence,
+      status: row.status,
+      validFrom: row.valid_from,
+      validTo: row.valid_to,
+      sourceEventId: row.source_event_id,
+    }));
+  }
+
+  return { get, resolve, queryAt, queryBeliefAt, list, briefList, invalidate, disputes, overlapping, invalidatedEventIds };
 }

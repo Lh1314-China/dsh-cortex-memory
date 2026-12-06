@@ -13,7 +13,7 @@ test('其他 scope 的痕迹不会让 health 误报 FTS 漂移', () => {
     cortex.write({ text: '用户：global 的一条痕迹。', kind: 'utterance', explicit: true, now });
     const event = cortex.repos.events.append({ kind: 'trace.agency', scopeId: 'agency', at: new Date(now).toISOString() });
     cortex.repos.traces.insert({
-      id: 'trc_agencyscope00001',
+      id: 'trace_ref',
       scopeId: 'agency',
       kind: 'observation',
       title: 'agency 痕迹',

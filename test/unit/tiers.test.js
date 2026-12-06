@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectTiers, renderTiers, DEFAULT_TIER_BUDGETS } from '../../src/prompt/tiers.js';
+import { selectTiers, renderTiers, DEFAULT_TIER_BUDGETS, scaleTierBudgets } from '../../src/prompt/tiers.js';
 
 function item(id, importance, body = '这是一段正文。') {
   return { id, importance, title: id, layer: 'L2', snippet: body, utility: importance };
@@ -36,4 +36,16 @@ test('tiers render only non-empty sections and expose defaults', () => {
   const text = renderTiers(selection);
   assert.match(text, /永久层/);
   assert.doesNotMatch(text, /卸载层/);
+});
+
+test('tiered budget scales 35/45/20 and sums to the requested total', () => {
+  assert.deepEqual(scaleTierBudgets(2000), { perm: 700, hot: 900, cold: 400, total: 2000 });
+  const larger = scaleTierBudgets(4000);
+  assert.deepEqual(larger, { perm: 1400, hot: 1800, cold: 800, total: 4000 });
+  for (const total of [96, 100, 500, 2000, 4000, 20000]) {
+    const tiers = scaleTierBudgets(total);
+    const expectedTotal = Math.max(96, Math.min(20000, total));
+    assert.equal(tiers.total, expectedTotal);
+    assert.equal(tiers.perm + tiers.hot + tiers.cold, expectedTotal);
+  }
 });

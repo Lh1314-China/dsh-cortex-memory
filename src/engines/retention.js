@@ -16,7 +16,10 @@ export function createRetentionEngine({ traces } = {}) {
       const overCount = index >= Math.max(0, maxTraces);
       const overAge = ageDays > maxAgeDays;
       const lowValue = Number(trace.importance) < minImportance && Number(trace.confidence) < 0.75;
-      if ((overCount || overAge) && lowValue && trace.kind !== 'reflection') {
+      // 2026-12-05 夜（砚/允复核指出）：钉住的记忆不许被留存淘汰。
+      // 这里原来完全不看 protected，导致 cortex_protect 的承诺「留存淘汰也不会动它」是假的。
+      const pinned = Number(trace.protected ?? 0) === 1;
+      if ((overCount || overAge) && lowValue && trace.kind !== 'reflection' && !pinned) {
         candidates.push({ id: trace.id, ageDays, importance: trace.importance, confidence: trace.confidence, reason: overCount ? 'over-count' : 'over-age' });
         if (candidates.length >= Math.max(1, Math.min(2000, limit))) break;
       }

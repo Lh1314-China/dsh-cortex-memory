@@ -2,6 +2,17 @@ import { estimateTokens } from '../memory/tokenizer.js';
 
 export const DEFAULT_TIER_BUDGETS = Object.freeze({ perm: 700, hot: 900, cold: 400 });
 
+// `cortex_search(tiered:true, budget:N)` 以前会静默忽略 budget，永远用 2000。
+// 按默认 35/45/20 的比例缩放到用户预算，保证三段之和 = 用户预算。
+export function scaleTierBudgets(budget, base = DEFAULT_TIER_BUDGETS) {
+  const total = Math.max(96, Math.min(20000, Math.round(Number(budget) || 2000)));
+  const baseSum = base.perm + base.hot + base.cold;
+  const perm = Math.max(16, Math.round(total * base.perm / baseSum));
+  const hot = Math.max(16, Math.round(total * base.hot / baseSum));
+  const cold = Math.max(0, total - perm - hot);
+  return { perm, hot, cold, total: perm + hot + cold };
+}
+
 function isPerm(item) {
   return Number(item.importance ?? 0) >= 0.8;
 }

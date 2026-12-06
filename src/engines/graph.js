@@ -9,7 +9,7 @@ import { nowIso } from '../core/time.js';
 export function createGraphEngine({ entities, facts, edges = null, traces = null } = {}) {
   if (!entities || !facts) throw new Error('graph engine needs entities and facts');
 
-  function loadAdjacency(scopeId, at) {
+  function loadAdjacency(scopeId, at, preloadedFacts = null) {
     const adjacency = new Map();
     const add = (from, to, rel, weight) => {
       if (!from || !to) return;
@@ -17,7 +17,11 @@ export function createGraphEngine({ entities, facts, edges = null, traces = null
       list.push({ to, rel, weight });
       adjacency.set(from, list);
     };
-    const allFacts = facts.list({ scopeId, limit: 500 });
+    // 2026-12-06 助手：建邻接只用这几个字段，别为 500 条都跑 rowToFact；
+    // search() 会把同一份数据传进来，避免它为 factResults 再读一遍。
+    const allFacts = preloadedFacts ?? (typeof facts.briefList === 'function'
+      ? facts.briefList({ scopeId, limit: 500 })
+      : facts.list({ scopeId, limit: 500 }));
     for (const fact of allFacts) {
       if (fact.status === 'invalidated') continue;
       if (fact.validFrom && fact.validFrom > at) continue;
@@ -34,8 +38,10 @@ export function createGraphEngine({ entities, facts, edges = null, traces = null
     return adjacency;
   }
 
-  function seedWeights(query, scopeId) {
-    const candidates = entities.list({ scopeId, limit: 500 });
+  // 2026-12-05 助手：可选传入已取好的实体表 —— search() 里原来为了 seed 和 entityMap
+  // 各扫一次 500 条（CPU profile 里 entities.list 占 11.4%），实际同一份数据用两次。
+  function seedWeights(query, scopeId, preloaded = null) {
+    const candidates = preloaded ?? entities.list({ scopeId, limit: 500 });
     const weights = new Map();
     const text = String(query ?? '');
     const lower = text.toLowerCase().trim();
@@ -91,14 +97,25 @@ export function createGraphEngine({ entities, facts, edges = null, traces = null
   }
 
   function search(query, { scopeId = 'global', limit = 10, at = nowIso() } = {}) {
-    const seeds = seedWeights(query, scopeId);
+    // 2026-12-05 夜：算种子权重只需要 name/aliases（briefList），完整行只给排在前面的那些（getMany）。
+    // 老仓库没有这两个方法时退回原来的全量 list。
+    const briefEntities = typeof entities.briefList === 'function'
+      ? entities.briefList({ scopeId, limit: 500 })
+      : entities.list({ scopeId, limit: 500 });
+    const seeds = seedWeights(query, scopeId, briefEntities);
     if (seeds.size === 0) return { query, seeds: [], entities: [], facts: [], traces: [], at };
-    const adjacency = loadAdjacency(scopeId, at);
+    // 2026-12-06 助手：同一份 500 条事实，建邻接和 factResults 各读一次 → 改成一读两用。
+    const allFacts = typeof facts.briefList === 'function'
+      ? facts.briefList({ scopeId, limit: 500 })
+      : facts.list({ scopeId, limit: 500 });
+    const adjacency = loadAdjacency(scopeId, at, allFacts);
     const ranked = ppr(adjacency, seeds).slice(0, Math.max(1, Math.min(50, limit)));
-    const entityMap = new Map(entities.list({ scopeId, limit: 500 }).map((item) => [item.id, item]));
+    const entityMap = typeof entities.getMany === 'function'
+      ? entities.getMany(ranked.map((item) => item.id))
+      : new Map(briefEntities.map((item) => [item.id, item]));
     const entityResults = ranked.map((item) => ({ ...item, entity: entityMap.get(item.id) ?? null })).filter((item) => item.entity);
     const top = new Set([...seeds.keys(), ...entityResults.map((item) => item.id)]);
-    const factResults = facts.list({ scopeId, limit: 500 })
+    const factResults = allFacts
       .filter((fact) => fact.status !== 'invalidated')
       .filter((fact) => top.has(fact.subjectId) || top.has(fact.objectId))
       .map((fact) => {

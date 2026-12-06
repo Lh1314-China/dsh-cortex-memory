@@ -158,7 +158,11 @@ test('被拒时错误里带上原因分布', async () => {
   try {
     const now = Date.now();
     for (let i = 0; i < 3; i += 1) cortex.write({ text: `用户：样本 ${i}`, kind: 'utterance', title: `样本 ${i}`, importance: i === 2 ? 0.6 : 0.95, explicit: true, now });
-    ids = cortex.repos.traces.list({ scopeId: 'global', state: 'active', limit: 10 }).map((trace) => trace.id);
+    // 2026-12-05：原来取 ids[0]，依赖「recorded_at 相同」时未定义的并列顺序
+    // （加索引前后结果会变）。这里显式挑受保护的那条，测的是「归档受保护记忆会被拒」。
+    const protectedTrace = cortex.repos.traces.list({ scopeId: 'global', state: 'active', limit: 10 })
+      .find((trace) => Number(trace.importance) >= 0.9);
+    ids = [protectedTrace.id];
     const result = await cortex.consolidation.run({ scopeId: 'global', force: true, force: true });
     assert.match(String(result.run.error), /rejected 1（protected×1）/);
   } finally {

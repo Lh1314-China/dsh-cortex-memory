@@ -28,6 +28,18 @@ function formatSearch(result) {
     `查询：${result.query || '（空）'} · 意图：${result.intent}`,
     `预算：${result.budget.used}/${result.budget.total} token · 候选 ${result.trace.candidates} · 选中 ${result.items.length}`,
   ];
+  const linear = result.trace?.linearRerank;
+  if (linear) {
+    lines.push(
+      linear.ok
+        ? `深排：on · ${linear.candidates}/${linear.poolTarget ?? '?'} 候选 → ${linear.selected}`
+        : `深排：skipped(${linear.reason ?? 'unknown'})${linear.candidates != null ? ` · ${linear.candidates} 候选` : ''}`,
+    );
+  }
+  const rerank = result.trace?.rerank;
+  if (rerank) {
+    lines.push(rerank.ok ? `HTTP 深排：on · ${rerank.candidates} → ${rerank.selected}` : `HTTP 深排：failed(${rerank.reason ?? rerank.error ?? 'unknown'})`);
+  }
   for (const item of result.items) {
     lines.push(`- [${item.layer}] ${item.id} · ${item.title} · score ${item.score}`);
     lines.push(`  ${item.snippet}`);
@@ -309,19 +321,20 @@ export function createToolDefinitions(service) {
     },
     {
       name: 'cortex_working',
-      description: 'Manage working memory (focus, pins, TTL): add / list / pin / remove / purge. Working memory is the small L1 layer injected into the next prompt.',
+      description: 'Manage working memory (focus, pins, TTL): add / list / pin / lane / remove / purge. Working memory is the small L1 layer injected into the next prompt, split by lane: self (identity/feelings/relationships), work (engineering todos), life (daily life).',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['action'],
         properties: {
-          action: { type: 'string', enum: ['add', 'list', 'pin', 'remove', 'purge'] },
+          action: { type: 'string', enum: ['add', 'list', 'pin', 'lane', 'remove', 'purge'] },
           id: { type: 'string' },
           text: { type: 'string' },
           kind: { type: 'string' },
           priority: { type: 'number' },
           pinned: { type: 'boolean' },
           ttlMs: { type: 'number' },
+          lane: { type: 'string', enum: ['self', 'work', 'life'], description: '分道：self=身份/情感/关系，work=工程待办，life=生活日常。add 时不传按 kind 推断；lane 动作用来改道' },
         },
       },
       output: TEXT_OUTPUT,
@@ -329,8 +342,15 @@ export function createToolDefinitions(service) {
       async execute(args = {}) {
         if (args.action === 'add') {
           if (!service.scopeWritable(service.settings().scope)) return { text: '未执行：当前 scope 只读共享。' };
-          const item = service.working.add({ text: args.text, kind: args.kind, priority: args.priority, pinned: args.pinned === true, ttlMs: args.ttlMs });
-          return { text: `已加入工作记忆 ${item.id}：${item.text}` };
+          const item = service.working.add({ text: args.text, kind: args.kind, lane: args.lane, priority: args.priority, pinned: args.pinned === true, ttlMs: args.ttlMs });
+          return { text: `已加入工作记忆 ${item.id}（${item.lane}）：${item.text}` };
+        }
+        if (args.action === 'lane') {
+          if (!args.id) return { text: '未执行：要指定 id。' };
+          if (!args.lane) return { text: '未执行：要指定 lane（self / work / life）。' };
+          if (args.id && !service.scopeWritableById('working', args.id)) return { text: '未执行：该工作项属于只读共享 scope。' };
+          const item = service.working.update(args.id, { lane: args.lane });
+          return { text: item ? `已把 ${item.id} 改到 ${item.lane} 道` : `没有 ${args.id}` };
         }
         if (args.action === 'pin') {
           if (args.id && !service.scopeWritableById('working', args.id)) return { text: '未执行：该工作项属于只读共享 scope。' };
@@ -345,8 +365,12 @@ export function createToolDefinitions(service) {
           if (!service.scopeWritable(service.settings().scope)) return { text: '未执行：当前 scope 只读共享。' };
           return { text: `已清理 ${service.working.purgeExpired()} 条过期工作记忆` };
         }
-        const items = service.working.list();
-        return { text: items.length ? items.map((item) => `- ${item.pinned ? '[pin] ' : ''}${item.id} (${item.priority}) ${item.text}`).join('\n') : '（工作记忆为空）' };
+        const items = service.working.list({ lane: args.lane });
+        return {
+          text: items.length
+            ? items.map((item) => `- ${item.pinned ? '[pin] ' : ''}${item.id} [${item.lane}] (${item.priority}) ${item.text}`).join('\n')
+            : (args.lane ? `（${args.lane} 道为空）` : '（工作记忆为空）'),
+        };
       },
       presentCall: () => ({ card: 'generic', title: '工作记忆', kind: 'other' }),
     },
@@ -556,6 +580,124 @@ export function createToolDefinitions(service) {
       presentCall: () => ({ card: 'generic', title: '自我进化', kind: 'other' }),
     },
     {
+      name: 'cortex_skill',
+      description: 'List reusable skills, read one in full (get: intent/steps/source), record a use outcome so the state can flow candidate→trial→active, or promote one manually. record: pass id and success.' ,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['list', 'get', 'record', 'promote'] },
+          id: { type: 'string' },
+          success: { type: 'boolean', description: 'record: true 表示这次用得成' },
+          note: { type: 'string' },
+          scope: { type: 'string' },
+        },
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => true,
+      async execute(args = {}) {
+        if (args.action === 'get') {
+          if (!args.id) return { text: 'get 需要 id（先用 list 查）' };
+          const item = service.repos.skills.get(args.id);
+          if (!item) return { text: '没有这个技能：' + args.id };
+          const steps = Array.isArray(item.steps) ? item.steps : [];
+          const src = Array.isArray(item.sourceTraceIds) ? item.sourceTraceIds.length : 0;
+          const head = [
+            `技能：${item.name}（${item.state}，${item.successCount}✓/${item.failureCount}✗）`,
+            `意图：${item.intent ?? '（无）'}`,
+            `来源：${src} 条事件聚类${item.lastUsedAt ? ` · 上次 ${String(item.lastUsedAt).slice(0, 16)}` : ' · 从未使用'}`,
+            `id：${item.id}`,
+          ].join('\n');
+          const body = steps.length
+            ? '步骤（事件标题，非操作手册）：\n' + steps.map((s, i) => `${i + 1}. ${String(typeof s === 'string' ? s : (s.text ?? s.action ?? JSON.stringify(s))).slice(0, 200)}`).join('\n')
+            : '步骤：（空）';
+          return { text: head + '\n' + body };
+        }
+        if (args.action === 'record') {
+          if (!args.id) return { text: 'record 需要 id' };
+          const item = service.repos.skills.recordOutcome(args.id, args.success === true, { note: args.note ?? '' });
+          return { text: `技能「${item.name}」记录${args.success ? '成功' : '失败'}：${item.successCount}✓ / ${item.failureCount}✗，状态 ${item.state}` };
+        }
+        if (args.action === 'promote') {
+          if (!args.id) return { text: 'promote 需要 id' };
+          const item = service.promoteSkill({ id: args.id });
+          return { text: `已提升「${item.name}」到 ${item.state}` };
+        }
+        const list = service.repos.skills.list({ scopeId: args.scope ?? undefined, limit: 50 });
+        if (!list.length) return { text: '还没有技能。' };
+        return { text: list.map((s) => `- [${s.state}] ${s.name}（${s.successCount}✓/${s.failureCount}✗）${s.lastUsedAt ? ' 上次 ' + String(s.lastUsedAt).slice(0, 16) : ''}`).join('\n') };
+      },
+      presentCall: () => ({ card: 'generic', title: '技能', kind: 'other' }),
+    },
+    {
+      name: 'cortex_import_powang',
+      description: 'One-way bridge: import powang engineering cards into cortex scope "engineering" so they become searchable there. Read-only on the powang side. dryRun:true previews without writing.' ,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          minImportance: { type: 'number', description: 'Only cards at or above this importance (default 0.8)' },
+          dryRun: { type: 'boolean' },
+          since: { type: 'string', description: 'ISO 时间；只导入 created_at 晚于它的卡片，默认用上次导入时间' },
+        },
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => false,
+      async execute(args = {}) {
+        const minImp = Number(args.minImportance ?? 0.8);
+        const dry = args.dryRun === true;
+        let DatabaseSync;
+        try { ({ DatabaseSync } = await import('node:sqlite')); } catch { return { text: 'node:sqlite 不可用' }; }
+        // 2026-12-05 助手：路径不再写死。原来硬编码 C:/Users/user/...，
+        // 换机器 / 改 DSH_HOME / 换 profile 都会「工具还在、就是永远找不到库」——
+        // 属于静默失效。现在从 DSH_HOME 推，失败时把解析出的路径写进错误里。
+        const dshHome = process.env.DSH_HOME
+          || path.join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh');
+        const powangDbFile = path.join(dshHome, 'powang', 'powang.db');
+        let db;
+        try { db = new DatabaseSync(powangDbFile); } catch (e) { return { text: 'powang 库打不开（' + powangDbFile + '）：' + e.message }; }
+        let fs = null;
+        try { fs = (await import('node:fs')).default; } catch { }
+        const stateDir = String(service?.config?.dataRoot ?? path.join(dshHome, 'cortex-memory'));
+        const stateFile = path.join(stateDir, 'powang-import-state.json');
+        let state = { lastAt: '1970-01-01T00:00:00.000Z' };
+        if (fs) { try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { } }
+        const since = String(args.since ?? state.lastAt ?? '1970-01-01T00:00:00.000Z');
+        let cards = [];
+        try { cards = db.prepare("select id,kind,title,problem,solution,evidence,tags,importance,coalesce(created_at, updated_at, '1970-01-01') as born from pw_card where status='active' and importance >= ? and coalesce(created_at, updated_at, '1970-01-01') > ? order by importance desc").all(minImp, since); } catch (e) { return { text: '读卡片失败：' + e.message }; }
+        try { db.close(); } catch { }
+        if (!cards.length) return { text: '没有新卡片（since ' + since.slice(0, 10) + '，阈值 ≥' + minImp + '）。' };
+        const existing = new Set((service.repos.traces.list({ scopeId: 'engineering', limit: 500 }) ?? []).map((t) => String(t.title ?? '')));
+        const imported = [];
+        const skipped = [];
+        for (const card of cards) {
+          const title = String(card.title ?? '').slice(0, 120);
+          if (existing.has(title)) { skipped.push(title); continue; }
+          if (dry) { imported.push(title); continue; }
+          const text = ['[powang] ' + title, card.problem ? '问题：' + card.problem : '', card.solution ? '做法：' + card.solution : '', card.evidence ? '证据：' + card.evidence : ''].filter(Boolean).join('\n').slice(0, 1800);
+          let tags = [];
+          try { tags = JSON.parse(card.tags || '[]'); } catch { tags = []; }
+          service.write({
+            scopeId: 'engineering',
+            kind: 'lesson',
+            title,
+            text,
+            importance: Math.max(0.3, Math.min(1, Number(card.importance) || 0.6)),
+            confidence: 0.9,
+            tags: Array.isArray(tags) ? tags.slice(0, 12) : [],
+            facts: [],
+            metadata: { source: 'powang', powangId: card.id },
+          });
+          imported.push(title);
+        }
+        if (!dry && fs) { try { fs.writeFileSync(stateFile, JSON.stringify({ lastAt: new Date().toISOString(), since })); } catch { } }
+        const head = `powang 卡片 ≥${minImp}，since ${since.slice(0, 19)}：命中 ${cards.length} 张；导入${dry ? '（预演）' : ''} ${imported.length} 张` + (skipped.length ? `，跳过已存在 ${skipped.length} 张` : '');
+        return { text: head + (imported.length ? '\n' + imported.slice(0, 30).map((t) => '- ' + t).join('\n') : '') };
+      },
+      presentCall: () => ({ card: 'generic', title: '经验桥', kind: 'other' }),
+    },
+    {
       name: 'cortex_guard',
       description: 'Self-check, back up, validate a backup, export a Markdown mirror, or repair the search index. Use check before/after risky operations; backup before bulk imports.',
       parameters: {
@@ -621,7 +763,7 @@ export function createToolDefinitions(service) {
     {
       name: 'cortex_search',
       description:
-        'Search long-term memory across episodic traces, facts and reflections. Returns a compact index (id, layer, title, snippet, score, source trace), not full bodies. Use cortex_get for one full memory and cortex_timeline for order.',
+        'Search long-term memory across episodic traces, facts and reflections. Returns a compact index (id, layer, title, snippet, score, source trace), not full bodies. Use cortex_get for one full memory and cortex_timeline for order. Pass deep:true for an explicit 100-candidate linear rerank (~390ms); default is the fast path.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -632,26 +774,41 @@ export function createToolDefinitions(service) {
           limit: { type: 'number', description: 'Max items, 1–20.' },
           budget: { type: 'number', description: 'Token budget for the returned index.' },
           includeArchived: { type: 'boolean' },
+          deep: { type: 'boolean', description: 'Deep search (Chinese, limit>=12, not with tiered): up to 100 candidates, local linear rerank (~400ms). Default off; deep:false disables config.' },
           tiered: { type: 'boolean', description: 'Return perm/hot/cold budgeted blocks; cold is index-only.' },
         },
       },
       output: TEXT_OUTPUT,
       isConcurrencySafe: () => true,
       async execute(args = {}) {
+        const deepMode = args.deep === true ? true : args.deep === false ? false : undefined;
+        if (args.deep && args.tiered) {
+          return { text: 'deep 与 tiered 不能同时使用：tiered 走分层召回，deep 走候选重排。' };
+        }
+        if (args.deep && (args.limit ?? 20) < 12) {
+          return { text: `deep 需要 limit≥12（当前 ${args.limit ?? 20}）；没有执行深排。` };
+        }
+        if (args.deep && !/[\u4e00-\u9fff]/.test(String(args.query ?? ''))) {
+          return { text: 'deep 目前只对中文查询生效；没有执行深排。' };
+        }
         const asyncVector = service.vector?.status?.().async === true;
         if (args.tiered) {
           const tiered = asyncVector
-            ? await service.recallTieredAsync({ query: args.query, scopeId: args.scope, limit: args.limit, includeArchived: args.includeArchived === true })
-            : service.recallTiered({ query: args.query, scopeId: args.scope, limit: args.limit, includeArchived: args.includeArchived === true });
-          return { text: tiered.text || '（没有可注入的分层记忆）' };
+            ? await service.recallTieredAsync({ query: args.query, scopeId: args.scope, limit: args.limit, budget: args.budget, includeArchived: args.includeArchived === true })
+            : service.recallTiered({ query: args.query, scopeId: args.scope, limit: args.limit, budget: args.budget, includeArchived: args.includeArchived === true });
+          const tiers = tiered.budgets
+            ? `tiered 预算：${tiered.budgets.perm}/${tiered.budgets.hot}/${tiered.budgets.cold} = ${tiered.budgets.total}\n`
+            : '';
+          return { text: tiers + (tiered.text || '（没有可注入的分层记忆）') };
         }
         const result = asyncVector
-          ? await service.searchAsync(args.query, { scopeId: args.scope, limit: args.limit, budget: args.budget, includeArchived: args.includeArchived === true })
+          ? await service.searchAsync(args.query, { scopeId: args.scope, limit: args.limit, budget: args.budget, includeArchived: args.includeArchived === true, linearRerank: deepMode })
           : service.search(args.query, {
           scopeId: args.scope,
           limit: args.limit,
           budget: args.budget,
           includeArchived: args.includeArchived === true,
+          linearRerank: deepMode,
         });
         return { text: formatSearch(result) };
       },
@@ -801,6 +958,7 @@ export function createToolDefinitions(service) {
           action: { type: 'string', enum: ['run', 'list', 'dedupe', 'preview', 'backfill'] },
           limit: { type: 'number' },
           dryRun: { type: 'boolean' },
+          since: { type: 'string', description: 'ISO 时间；只导入 created_at 晚于它的卡片，默认用上次导入时间' },
           threshold: { type: 'number', minimum: 0.5, maximum: 0.99, description: 'dedupe 相似度阈值（2-gram Jaccard），默认 0.8，超出 0.5–0.99 会被夹住' },
           coverageThreshold: { type: 'number', minimum: 0.2, maximum: 0.9, description: '覆盖预演阈值（默认 0.35，超出 0.2–0.9 会被夹住）' },
           windowSize: { type: 'number', minimum: 32, maximum: 60, description: '窗口补齐：每段痕迹数（32–60，默认 40）' },
@@ -815,7 +973,9 @@ export function createToolDefinitions(service) {
       async execute(args = {}) {
         if (args.action === 'list') {
           const runs = service.consolidation.list({ scopeId: args.scope, limit: args.limit });
-          return { text: runs.length ? runs.map((run) => `- ${run.id} · ${run.at} · ${run.status} · applied ${run.applied.length} · ${run.inputDigest.slice(0, 12)}`).join('\n') : '（还没有巩固记录）' };
+          // 2026-12-06 助手（寒复核 D1）：超龄行被压成摘要对象，applied 不再一定是数组
+          const appliedCount = (v) => (Array.isArray(v) ? v.length : Number(v?.n ?? 0));
+          return { text: runs.length ? runs.map((run) => `- ${run.id} · ${run.at} · ${run.status} · applied ${appliedCount(run.applied)} · ${String(run.inputDigest ?? '').slice(0, 12)}`).join('\n') : '（还没有巩固记录）' };
         }
         if (args.action === 'backfill') {
           const report = await service.reflectBackfill({
@@ -1236,7 +1396,14 @@ export function createToolDefinitions(service) {
         const s0 = service.design.status();
         if (args.action === 'on' || args.action === 'off') {
           const next = service.design.set(args.action === 'on');
-          return { text: `${next.mode ? '已开' : '已关'}工程模式。${service.design.status().note}\n地板：coherence ${s0.floors.coherence} / safety ${s0.floors.safety}` };
+          // 2026-12-04：工程模式与破妄软绑定。任何同时装了 dsh-cortex 和 dsh-powang
+          // 的 profile 都适用：开模式提示唤醒，关模式提示收口；不硬调，失败不阻断。
+          const bind = service.config?.selfDesign?.powangBind !== false
+            ? (next.mode
+              ? '\n软绑定：此 profile 若装了 dsh-powang，下一步调用 powang_wake（可限定项目）；工程记忆道已解锁（预算内注入）。'
+              : '\n软绑定：关工程模式后，若破妄醒着，调用 powang_sleep 收口。')
+            : '';
+          return { text: `${next.mode ? '已开' : '已关'}工程模式。${service.design.status().note}\n地板：coherence ${s0.floors.coherence} / safety ${s0.floors.safety}${bind}` };
         }
         return { text: `工程模式：${s0.mode ? '开' : '关'}\n${s0.note}\n地板：coherence ${s0.floors.coherence} / safety ${s0.floors.safety}` };
       },
@@ -1269,6 +1436,57 @@ export function createToolDefinitions(service) {
         }
       },
       presentCall: () => ({ card: 'generic', title: '记忆打标', kind: 'other' }),
+    },
+    // 2026-12-05 助手：显式钉住。之前"保护"只靠 importance 数值 ——
+    // 等于"重要=自动被保护"，没有"这条我亲手钉住、谁都不许动"。
+    // 钉住后：consolidate 的归档/合并都不碰它（consolidate.js isProtected 第一条件）。
+    {
+      name: 'cortex_protect',
+      description: '把一条记忆钉住或解钉。钉住（protected=1）后，合并、归档、留存淘汰都不会动它，与 importance 高低无关。只改这一个标记，不改正文。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: '记忆 id（trc_...）' },
+          protected: { type: 'boolean', description: 'true = 钉住（默认），false = 解钉' },
+        },
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => false,
+      async execute(args = {}) {
+        try {
+          const on = args.protected !== false;
+          const before = service.get(args.id);
+          if (!before) return { text: `没有这条记忆：${args.id}` };
+          service.repos.traces.update(args.id, { protected: on ? 1 : 0 });
+          const after = service.get(args.id);
+          // 2026-12-05 助手：改保护状态必须留痕 —— 不然"谁把这条解钉的"查不出来。
+          // 审计写失败**不能静默**：把失败写进返回文本，别让人以为记上了。
+          let auditNote = '';
+          try {
+            service.repos.audit.record?.({
+              // 2026-12-05 夜（允复核指出）：原来写死 'user' —— 助手自己解钉会被记成
+              // 「用户解钉的」，问责意义为零。工具是由模型调用的，如实记 'model'。
+              actor: 'model',
+              action: on ? 'trace.protect' : 'trace.unprotect',
+              targetType: 'trace',
+              targetId: args.id,
+              detail: { from: Number(before.protected ?? 0), to: on ? 1 : 0 },
+            });
+          } catch (error) {
+            auditNote = `\n⚠️ 审计未写入：${error instanceof Error ? error.message : String(error)}`;
+          }
+          const head = String(after.title || after.content || '').replace(/\s+/g, ' ').slice(0, 48);
+          return {
+            text: `${after.protected === 1 ? '已钉住' : '已解钉'} ${args.id}` +
+              `（原本 ${before.protected === 1 ? '钉着' : '未钉'}）\n${head}${auditNote}`,
+          };
+        } catch (error) {
+          return { text: `未改：${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
+      presentCall: () => ({ card: 'generic', title: '记忆钉住', kind: 'other' }),
     },
   ];
 }

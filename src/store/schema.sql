@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS traces (
   author_kind TEXT NOT NULL DEFAULT 'captured',
   author_id TEXT,
   author_confidence REAL,
+  -- 2026-12-05 助手：显式「钉住」。1 = 这条是我亲手钉的，合并/归档/留存都不许动它。
+  protected INTEGER NOT NULL DEFAULT 0,
   valid_at TEXT,
   recorded_at TEXT NOT NULL,
   last_access_at TEXT,
@@ -77,6 +79,16 @@ CREATE INDEX IF NOT EXISTS traces_scope_valid ON traces(scope_id, valid_at);
 CREATE INDEX IF NOT EXISTS traces_last_access ON traces(last_access_at);
 CREATE INDEX IF NOT EXISTS traces_hash ON traces(hash);
 CREATE INDEX IF NOT EXISTS traces_event ON traces(event_id);
+-- 2026-12-05 助手：traces.list() 的排序键是 recorded_at，但索引只建了 valid_at，
+-- 于是每次 list 都 "USE TEMP B-TREE FOR ORDER BY"（全量排序）。而 writeInternal 每写一条
+-- 都要为「新鲜度」调一次 traces.list(limit 21) —— 实测 6k 条时 8.9ms/写，加这条索引后 3.98ms。
+CREATE INDEX IF NOT EXISTS traces_scope_recorded ON traces(scope_id, recorded_at);
+-- 2026-12-06 助手：writeInternal 每条写之前都要 findByHash(scope_id, hash) 做内容去重。
+-- 这条查询是 WHERE scope_id=? AND hash=? ORDER BY recorded_at ASC LIMIT 1，
+-- 表上已有 traces_hash，但 SQLite 为了「省掉排序」选了 traces_scope_recorded(scope_id=?)
+-- —— 于是每写一条都扫一遍全库该 scope 的行（4379 行时 p50 22.6ms，占写入路径 56%）。
+-- 补一条 (scope_id, hash) 复合索引：等值命中后只剩极少数行，ORDER BY 代价可忽略。
+CREATE INDEX IF NOT EXISTS traces_scope_hash ON traces(scope_id, hash);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS traces_fts_index USING fts5(
   trace_id UNINDEXED,
@@ -366,6 +378,7 @@ CREATE TABLE IF NOT EXISTS working_items (
   text TEXT NOT NULL,
   priority REAL NOT NULL DEFAULT 0.5,
   pinned INTEGER NOT NULL DEFAULT 0,
+  lane TEXT NOT NULL DEFAULT 'auto',
   source_trace_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,

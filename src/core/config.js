@@ -11,16 +11,26 @@ export const DEFAULT_CONFIG = Object.freeze({
   dbFile: path.join(DEFAULT_ROOT, 'cortex.sqlite'),
   scope: 'global',
   persona: Object.freeze({ selfName: '助手', userAddress: '你' }),
-  contextBudget: 2200,
-  promptBudget: 1800,
+  contextBudget: 2600,
+  promptBudget: 2400,
   readOnlyScopes: Object.freeze([]),
   scopeWriteGrants: Object.freeze([]),
-  identityBudget: 360,
+  identityBudget: 400,
   // 2026-11-29：fit 修好单位后 800 是「真 800 token」，工作记忆会独吞并挤掉尾注/意图。
   // 收到 700，留出后段的份额（实测总注入 ~1530/1600）。
   workingBudget: 700,
+  // 2026-12-04：工作记忆按道分预算。work 道默认 0（工程模式才给 800），
+  // 让技能/关系/意图在普通模式下能进来；self 道守身份情感，life 道守生活日常。
+  workingBudgetSelf: 400,
+  workingBudgetLife: 250,
+  workingBudgetWork: 800,
+  workingTtlDays: 7,
+  goalsBudget: 300,
+  skillsBudget: 200,
+  relationsBudget: 150,
+  intentionsBudget: 100,
   // 2026-11-29：playbook 段预算（原来硬编码 260，只放得下 2 条长规则）。420 能放 3-4 条。
-  playbookBudget: 420,
+  playbookBudget: 400,
   // 2026-11-29：护栏白名单。投票只表达「有用」，表达不了「重要」；
   // 实测：投完票后「中文/JSON 别用 PowerShell」靠 created_at 把「用户划的线」顶掉。
   // 白名单里的规则在 playbook.render 永远排最前。
@@ -74,6 +84,9 @@ export const DEFAULT_CONFIG = Object.freeze({
     mode: false,
     floorCoherence: 0.3,
     floorSafety: 0.2,
+    // 2026-12-04：工程模式与破妄（powang）软绑定。开工程模式时尝试唤醒破妄，
+    // 失败只记 warning，不阻断。任何同时装了 dsh-cortex 和 dsh-powang 的 profile 都适用。
+    powangBind: true,
   }),
   features: Object.freeze({
     recall: true,
@@ -160,6 +173,20 @@ export function normalizeConfig(raw = {}) {
     promptBudget: numeric(input.promptBudget, DEFAULT_CONFIG.promptBudget, 256, 8000),
     identityBudget: numeric(input.identityBudget, DEFAULT_CONFIG.identityBudget, 64, 4000),
     workingBudget: numeric(input.workingBudget, DEFAULT_CONFIG.workingBudget, 128, 8000),
+    workingBudgetSelf: numeric(input.workingBudgetSelf, DEFAULT_CONFIG.workingBudgetSelf, 0, 4000),
+    workingBudgetLife: numeric(input.workingBudgetLife, DEFAULT_CONFIG.workingBudgetLife, 0, 4000),
+    workingBudgetWork: numeric(input.workingBudgetWork, DEFAULT_CONFIG.workingBudgetWork, 0, 8000),
+    workingTtlDays: numeric(input.workingTtlDays, DEFAULT_CONFIG.workingTtlDays, 1, 365),
+    goalsBudget: numeric(input.goalsBudget, DEFAULT_CONFIG.goalsBudget, 0, 4000),
+    skillsBudget: numeric(input.skillsBudget, DEFAULT_CONFIG.skillsBudget, 0, 4000),
+    relationsBudget: numeric(input.relationsBudget, DEFAULT_CONFIG.relationsBudget, 0, 4000),
+    intentionsBudget: numeric(input.intentionsBudget, DEFAULT_CONFIG.intentionsBudget, 0, 4000),
+    selfDesign: Object.freeze({
+      mode: input.selfDesign?.mode === true,
+      floorCoherence: numeric(input.selfDesign?.floorCoherence, DEFAULT_CONFIG.selfDesign.floorCoherence, 0, 1),
+      floorSafety: numeric(input.selfDesign?.floorSafety, DEFAULT_CONFIG.selfDesign.floorSafety, 0, 1),
+      powangBind: input.selfDesign?.powangBind !== false,
+    }),
     playbookBudget: numeric(input.playbookBudget, DEFAULT_CONFIG.playbookBudget, 100, 2000),
     // 2026-11-29：护栏白名单（规则 id 数组，最多 20 条）
     playbookPinned: Object.freeze((() => {

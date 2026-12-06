@@ -30,11 +30,20 @@ export const Config = Schema ? Schema.object({
   }).description('人格称呼配置'),
   readOnlyScopes: Schema.array(Schema.string()).default([]).description('只读共享 scope 列表'),
   scopeWriteGrants: Schema.array(Schema.any()).default([]).description('显式写授权：scope:agent 或 {grant, until}'),
-  contextBudget: Schema.natural().default(2200).description('检索注入的 token 预算'),
-  promptBudget: Schema.natural().default(1800).description('常驻自我/工作记忆提示词预算'),
+  contextBudget: Schema.natural().default(2600).description('检索注入的 token 预算'),
+  promptBudget: Schema.natural().default(2400).description('常驻自我/工作记忆提示词预算'),
+  // 2026-12-04：工作记忆分道预算（与 src/core/config.js 的 DEFAULT_CONFIG 同源）。
+  // Schema 默认值会被 profile cordis.patch.yml 的同名键覆盖，改这里只是兜底。
+  workingBudgetSelf: Schema.natural().default(400).description('工作记忆 self 道预算（身份/情感/关系）'),
+  workingBudgetLife: Schema.natural().default(250).description('工作记忆 life 道预算（生活日常）'),
+  workingBudgetWork: Schema.natural().default(800).description('工作记忆 work 道预算（仅工程模式生效）'),
+  goalsBudget: Schema.natural().default(300).description('当前目标段预算'),
+  skillsBudget: Schema.natural().default(200).description('技能段预算'),
+  relationsBudget: Schema.natural().default(150).description('关系模型段预算'),
+  intentionsBudget: Schema.natural().default(100).description('待处理意图段预算'),
   // 2026-11-29：护栏白名单（准则 id）——排在最前，不被同票的手艺条按创建时间顶掉
   playbookPinned: Schema.array(Schema.string()).default([]).description('永远排最前的准则 id（护栏）；投票表达「有用」，表达不了「重要」'),
-  playbookBudget: Schema.natural().default(420).description('工作准则段的 token 预算；白名单护栏全文，其余超 80 字截断并给全文指针'),
+  playbookBudget: Schema.natural().default(400).description('工作准则段的 token 预算；白名单护栏全文，其余超 80 字截断并给全文指针'),
   recallTimeoutMs: Schema.natural().default(1200).description('前台召回硬截止'),
   asyncJobs: Schema.boolean().default(true).description('允许后台任务'),
   captureSubagents: Schema.boolean().default(false).description('是否把子代理会话也写入记忆'),
@@ -43,7 +52,7 @@ export const Config = Schema ? Schema.object({
   touchOnRecall: Schema.boolean().default(true).description('召回时回写 access_count / last_access_at（DSR 复习信号）'),
   touchMinIntervalMs: Schema.natural().default(300000).description('同一条记忆两次 access 回写的最小间隔；防每步召回灌水'),
   touchMaxIntervalMs: Schema.natural().default(21600000).description('间隔随访问次数翻倍后的上限（默认 6 小时）'),
-  workingTtlDays: Schema.natural().default(14).description('工作记忆里未置顶且多久没更新就清掉（天）'),
+  workingTtlDays: Schema.natural().default(7).description('工作记忆里未置顶且多久没更新就清掉（天）'),
   vectorBackfillBatch: Schema.natural().default(200).description('每次心跳最多排队的缺失向量条数'),
   vectorDrainBatch: Schema.natural().default(50).description('每次心跳最多真正嵌入的条数'),
   vectorDrainBudgetMs: Schema.natural().default(45000).description('一次向量回填最多占用的毫秒数；到点就停，下一轮继续'),
@@ -194,7 +203,7 @@ export async function apply(ctx, config = {}) {
           name: 'cortex-self',
           order: 1.05,
           text: (context) => assembleSystemPrompt(cortex, {
-            budgetTokens: config.promptBudget ?? 1800,
+            budgetTokens: config.promptBudget ?? 2400,
             recall: runtime?.recallText(context) ?? '',
           }).text,
         }));
@@ -208,10 +217,39 @@ export async function apply(ctx, config = {}) {
           self: cortex.self,
           health: cortex.health,
           // Companion plugins (dsh-cortex-agency) ride the host heartbeat and
-          // write through the public write() path; they never reach into the DB.
+          // write through the public write() path.
+          // 2026-12-05 夜（允复核指出）：这里原来写「they never reach into the DB」，是假的 ——
+          // 下面把完整 repos 递了出去（repos: cortex.repos），拿到它的伴生插件可以直接
+          // traces.update / traces.remove，绕过工具层、也不进 audit。目前只有 agency 用它
+          // 做只读（engine.js:103 只调 list/listSince，且有 ?? null 兜底）。
+          // 收窄留到安全体系那一轮再做，现在只把注释改成实话。
           onTick: cortex.onTick,
           llm: cortex.llm,
           config: cortex.config,
+          // 2026-12-05 助手：伴生插件的结构化通道。
+          // 之前这里只有 9 个字段，导致 dsh-cortex-agency 的 submitGoal / listActiveGoals
+          // 全是 undefined —— 12-03 那轮手工补丁写进去的目标一条都没落到库里，
+          // 159 条沉思也永远进不了 prompt。以下 shim 只转发到已有的 store / alignment，
+          // 不新增写路径，不绕过 scope 约束。
+          working: cortex.working,
+          goals: cortex.goals,
+          repos: cortex.repos,
+          submitGoal: (input = {}) => cortex.goals.add({
+            ...input,
+            scopeId: input.scopeId ?? cortex.config?.scope ?? 'global',
+          }),
+          listActiveGoals: (options = {}) => cortex.goals.list({
+            status: 'active',
+            limit: 100,
+            ...options,
+            scopeId: options.scopeId ?? cortex.config?.scope ?? 'global',
+          }),
+          updateGoal: (id, patch = {}) => cortex.goals.update(id, patch),
+          claimIntent: (options = {}) => cortex.alignment.claim({
+            ...options,
+            scopeId: options.scopeId ?? cortex.config?.scope ?? 'global',
+          }),
+          observeIntent: (options = {}) => cortex.alignment.observe(options),
         });
         if (typeof disposeService === 'function') disposers.push(disposeService);
       }

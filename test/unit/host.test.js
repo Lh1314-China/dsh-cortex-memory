@@ -41,7 +41,7 @@ test('host plugin registers tools, a prompt section and cleans up', async () => 
   };
   try {
     await apply(ctx, { dataRoot: dir, dbFile: path.join(dir, 'cortex.sqlite'), scope: 'global' });
-    assert.equal(registered.length, 28);
+    assert.equal(registered.length, 31);
     assert.ok(registered.some((tool) => tool.name === 'cortex_search'));
     assert.ok(handlers.some((entry) => entry.name === 'session/event'));
     assert.ok(section);
@@ -53,6 +53,6 @@ test('host plugin registers tools, a prompt section and cleans up', async () => 
     assert.equal(typeof dispose, 'function');
     dispose();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

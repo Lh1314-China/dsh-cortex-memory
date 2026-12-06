@@ -10,7 +10,7 @@ import { createSummaryRepository } from '../store/repositories/summaries.js';
 import { createJobRepository } from '../store/repositories/jobs.js';
 import { createSkillRepository } from '../store/repositories/skills.js';
 import { createPlaybookRepository } from '../store/repositories/playbook.js';
-import { selectTiers, renderTiers, DEFAULT_TIER_BUDGETS } from '../prompt/tiers.js';
+import { selectTiers, renderTiers, DEFAULT_TIER_BUDGETS, scaleTierBudgets } from '../prompt/tiers.js';
 import { readOverrides, writeOverride, rollbackOverride, effectiveFeatures } from '../core/feature-overrides.js';
 import { effectiveModelConfig, saveModelConfig, redactedModelConfig } from '../core/model-config.js';
 import { estimateTokens, truncate } from '../memory/tokenizer.js';
@@ -138,6 +138,10 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
       dim: config.vectorDim ?? (remoteEmbedding ? modelConfig.embedding.dim : undefined),
       annEnabled: config.features?.vectorAnn === true,
       annMin: config.vectorAnnMin ?? 20000,
+      // 2026-12-06 助手：渐进扫描 —— 先扫最近 N 条，命中不够才继续往回扫
+      // （纯 JS 约 600 MFLOP/s，全量扫撑不到规模；硬截窗口会把远期记忆的语义召回砍掉）
+      scanCap: config.vectorScanCap ?? 200000,
+      scanMaxRows: config.vectorScanMax ?? 2000000,
       annEngine: config.vectorAnnEngine === 'nsw' ? 'nsw' : 'hnsw',
       annOptions: { M: 24, efConstruction: 200, efSearch: 800 },
       externalAnnEnabled: config.features?.vectorAnnExternal === true,
@@ -153,7 +157,18 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
   const policyConfig = (kind) => {
     try { return policies.active(kind)?.config ?? null; } catch { return null; }
   };
-  const retrieve = createRetrievalEngine({ traces, facts, graph, vector, policy: policyConfig, config });
+  // HTTP reranker is optional. model-config.rerank is the single source of truth;
+  // the retrieval engine only uses it for explicit deep searches.
+  const reranker = (modelConfig.rerank.enabled || config.rerankEnabled === true || config.features?.rerank === true)
+    && (modelConfig.rerank.baseUrl || config.rerankBaseUrl)
+    ? createHttpReranker({
+      baseUrl: modelConfig.rerank.baseUrl || config.rerankBaseUrl,
+      apiKey: modelConfig.rerank.apiKey || config.rerankApiKey || '',
+      model: modelConfig.rerank.model || config.rerankModel || 'bge-reranker-base',
+      timeoutMs: config.rerankTimeoutMs ?? 60000,
+    })
+    : null;
+  const retrieve = createRetrievalEngine({ traces, facts, graph, vector, policy: policyConfig, config, reranker });
   const compression = createCompressionEngine({ traces, summaries, facts, entities, config, memoryPolicy });
   const extractor = createFactExtractor({ entities, facts });
   const digest = createDigestEngine({ traces, summaries, emotion, goals: goalStore, feedback, scopeId: config.scope });
@@ -190,15 +205,6 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     }
     return review;
   }
-  const reranker = (modelConfig.rerank.enabled || config.rerankEnabled === true || config.features?.rerank === true)
-    && (modelConfig.rerank.baseUrl || config.rerankBaseUrl)
-    ? createHttpReranker({
-      baseUrl: modelConfig.rerank.baseUrl || config.rerankBaseUrl,
-      apiKey: modelConfig.rerank.apiKey || config.rerankApiKey || '',
-      model: modelConfig.rerank.model || config.rerankModel || 'bge-reranker-base',
-      timeoutMs: config.rerankTimeoutMs ?? 15000,
-    })
-    : null;
   const qa = createQaEngine({ cortex: { search: (query, options) => search(query, options), searchAsync: (query, options) => searchAsync(query, options) }, llm: llmAdapter, reranker, limit: config.qa?.limit ?? 8, budget: config.qa?.budget ?? 3000 });
   const narrative = createNarrativeEngine({ traces, summaries });
   const consolidation = createConsolidationEngine({ db, traces, summaries, audit, llm: llmAdapter });
@@ -226,14 +232,19 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     }).filter((probe) => probe.query.length >= 4).slice(0, 6);
     if (probes.length < 5) return { ok: true, skipped: 'insufficient-samples', n: probes.length };
     let hits = 0;
+    // 2026-12-06 三方复核（寒 P0-2）：这条自检本身走同步检索，配真嵌入时**没有向量**，
+    // 于是演化守门看不见「语义退化」。这里把语义通道的真实状态一并报出去。
+    let semantic = 'unknown';
     for (const probe of probes) {
       try {
         const result = retrieve.search(probe.query, { scopeId, limit: 5 });
+        const vec = (result.trace?.sources ?? []).find((s) => s.source === 'vector');
+        if (vec) semantic = vec.semantic ?? (vec.ok ? 'async' : 'unavailable');
         if (result.items.some((item) => item.id === probe.id)) hits += 1;
       } catch { /* one probe must not abort the guard */ }
     }
     const recall = hits / probes.length;
-    const after = { n: probes.length, hits, recall: Math.round(recall * 1000) / 1000 };
+    const after = { n: probes.length, hits, recall: Math.round(recall * 1000) / 1000, semantic };
     if (phase === 'before') return { ok: true, ...after };
     if (baseline?.recall == null) return { ok: true, ...after, skipped: 'no-baseline' };
     return {
@@ -498,12 +509,19 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
         // 让 novelty 有真实基线：说过的话再说不算新，新话题才算新。
         let recentTexts = [];
         try {
-          const recent = traces.list?.({ scopeId, limit: 21 }) ?? [];
-          recentTexts = recent
-            .filter((t) => t && t.id !== result.trace?.id)
-            .map((t) => String(t.text ?? ''))
-            .filter(Boolean)
-            .slice(-20);
+          if (typeof traces.recentTexts === 'function') {
+            // 2026-12-05 助手：只取 text，不构造 21 个完整对象（CPU profile 里这条占写入 43%）。
+            recentTexts = traces.recentTexts(scopeId, { limit: 20, excludeId: result.trace?.id ?? null })
+              .filter(Boolean);
+          } else {
+            const recent = traces.list?.({ scopeId, limit: 21 }) ?? [];
+            recentTexts = recent
+              .filter((t) => t && t.id !== result.trace?.id)
+              // rowToTrace 的正文列叫 content，不叫 text —— 写 text 会静默得到空串
+              .map((t) => String(t.content ?? ''))
+              .filter(Boolean)
+              .slice(-20);
+          }
         } catch {
           recentTexts = [];
         }
@@ -580,7 +598,10 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
 
   function write(input = {}) {
     const started = Date.now();
-    const result = writeInternal(input);
+    // 2026-12-05 助手：单条写以前是裸的（writeMany 有事务、write 没有），
+    // 一次 writeInternal 要动 traces/FTS/embeddings/events/audit 五张表，
+    // 中途崩就留下"有痕迹没索引"。现在包一层，嵌套由 transaction() 的计数处理。
+    const result = transaction(db, () => writeInternal(input));
     metrics.inc(result.skipped ? 'writes.skipped' : 'writes.created');
     metrics.observe('write.ms', Date.now() - started);
     return result;
@@ -733,16 +754,33 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
       identity,
       relationships: relationshipStore.list(scopeId),
       intentions: initiativeStore.pending(scopeId),
-      working: workingStore.list({ scopeId, limit: 20 }),
+      // 2026-12-04：工作记忆按道各取，否则工程待办（优先级高、更新频繁）会占满 20 条，
+      // self/life 道即使有空预算也无米下锅。
+      working: [
+        ...workingStore.list({ scopeId, lane: 'self', limit: 8 }),
+        ...workingStore.list({ scopeId, lane: 'life', limit: 8 }),
+        ...workingStore.list({ scopeId, lane: 'work', limit: 8 }),
+      ],
       goals: goalStore.list({ scopeId, status: 'active', limit: 20 }),
+      // Active/trial skills must be visible to the model, otherwise they are
+      // created and never used (last_used_at stayed NULL for 19 days).
+      skills: [
+        ...skillsRepo.list({ scopeId, state: 'active', limit: 3 }),
+        ...skillsRepo.list({ scopeId, state: 'trial', limit: 2 }),
+        ...skillsRepo.list({ scopeId, state: 'candidate', limit: 4 }),
+      ].slice(0, 9),
       emotion: emotion.text(),
       calibration: growth.calibration({ scopeId }),
       capacity: {
         identityBudget: config.identityBudget,
         identityTokens: estimateTokens(identityText),
-        workingBudget: config.workingBudget,
+        // 2026-12-04：工作记忆分道后的真实值（面板不能再说 700/1600 这种旧数）
+        workingBudget: (config.workingBudgetSelf ?? 400) + (config.workingBudgetLife ?? 250),
+        workingBudgetSelf: config.workingBudgetSelf ?? 400,
+        workingBudgetLife: config.workingBudgetLife ?? 250,
+        workingBudgetWork: config.workingBudgetWork ?? 800,
         contextBudget: config.contextBudget,
-        promptBudget: 1600,
+        promptBudget: config.promptBudget ?? 2400,
         tiers: DEFAULT_TIER_BUDGETS,
         resultLimit: config.resultLimit,
         ftsLimit: config.ftsLimit,
@@ -1534,6 +1572,83 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     } catch (error) {
       report.errors.push(`intentions: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // 2026-12-05 助手：dream_runs 保留策略。
+    // 没有 LLM 时每次调度都写一行 skipped —— 实测占 66% 的行数（1945/2903）、约 10 MB。
+    // 只留最近 N 条 skipped；真实跑批（applied / rejected / degraded）一条不动。
+    // 阈值可配：config.dreamRunsKeepSkipped（默认 200）。
+    // 2026-12-05 夜：目标数量自动收敛。
+    // 沉思会持续造一次性目标（p=0.45），而 prompt 只取前 20 条 —— 多出来的等于不存在。
+    // 规则：priority 降序、同级取新；超出上限的归档最老的（不删，status=archived 可唤醒）。
+    // 实测这条规则正好保住 3 个 p=1 项目 + p=0.8 的 Cortex + 4 个驱力 + 最新 12 条一次性念头。
+    try {
+      const cap = Math.max(1, Number(config.goalActiveCap ?? 20));
+      const rows = db.prepare(
+        "SELECT id FROM goals WHERE scope_id = ? AND status = 'active' ORDER BY COALESCE(priority, 0) DESC, created_at DESC",
+      ).all(scopeId);
+      if (rows.length > cap) {
+        const upd = db.prepare("UPDATE goals SET status = 'archived', updated_at = ? WHERE id = ?");
+        let archived = 0;
+        for (const row of rows.slice(cap)) { upd.run(at, row.id); archived += 1; }
+        report.goalsArchived = archived;
+      }
+    } catch (error) {
+      report.errors.push(`goals.cap: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // 2026-12-05 夜（允复核指出）：dream_runs 的 applied/rejected/degraded 会永续增长。
+    // 不删行 —— 只给**超龄**的行瘦身：把三个大 JSON 列置空，保留 id/at/status/model/error。
+    // 这样"跑过多少次、成没成"的历史还在，吃掉体积的明细没了。
+    // 读者只有 health（只读最新一条 + 当天的 applied）和 consolidate.list（历史详情），
+    // 前者完全不受影响，后者对超龄行会看到空明细 —— 可接受。
+    // 默认 90 天；config.dreamRunsSlimDays 可调。今天库里最老的才 23 天，所以本次零改动。
+    try {
+      const slimDays = Math.max(1, Number(config.dreamRunsSlimDays ?? 90));
+      const slimCutoff = new Date(Date.now() - slimDays * 86_400_000).toISOString();
+      // 2026-12-06 助手：不直接清空成 '[]'（那会丢掉「这次跑批做了什么」的信号）。
+      // 超龄行换成紧凑摘要：{"n":条数,"byAction":{keep:8,merge:4,...},"applied":N}。
+      // 体积约为原 JSON 的 1/30，但"跑过几次、每类动作多少"仍可查。
+      const stale = db.prepare(`
+        SELECT id, decisions_json, applied_json FROM dream_runs
+        WHERE scope_id = ? AND at < ?
+          AND (COALESCE(LENGTH(decisions_json), 0) > 200 OR COALESCE(LENGTH(applied_json), 0) > 200)
+      `).all(scopeId, slimCutoff);
+      let slimmed = 0;
+      if (stale.length) {
+        const upd = db.prepare('UPDATE dream_runs SET input_json = ?, decisions_json = ?, applied_json = ? WHERE id = ?');
+        for (const row of stale) {
+          let decisions = [];
+          try { decisions = JSON.parse(row.decisions_json ?? '[]'); } catch { decisions = []; }
+          const byAction = {};
+          for (const d of Array.isArray(decisions) ? decisions : []) {
+            const a = String(d?.action ?? 'unknown');
+            byAction[a] = (byAction[a] ?? 0) + 1;
+          }
+          let appliedCount = 0;
+          try { const a = JSON.parse(row.applied_json ?? '[]'); appliedCount = Array.isArray(a) ? a.length : 0; } catch { appliedCount = 0; }
+          const summary = JSON.stringify({ n: Array.isArray(decisions) ? decisions.length : 0, byAction, applied: appliedCount, slimmed: true });
+          upd.run('[]', summary, `{"n":${appliedCount},"slimmed":true}`, row.id);
+          slimmed += 1;
+        }
+      }
+      report.dreamRunsSlimmed = slimmed;
+    } catch (error) {
+      report.errors.push(`dream_runs.slim: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      const keep = Math.max(0, Number(config.dreamRunsKeepSkipped ?? 200));
+      if (keep === 0) {
+        const result = db.prepare("DELETE FROM dream_runs WHERE scope_id = ? AND status = 'skipped'").run(scopeId);
+        report.dreamRuns = Number(result.changes ?? 0);
+      } else {
+        // OFFSET keep-1 = 第 keep 新的那条；删除「早于它」的，正好留 keep 条（第一版写成 OFFSET keep，多留一条）。
+        const cutoff = db.prepare("SELECT at FROM dream_runs WHERE scope_id = ? AND status = 'skipped' ORDER BY at DESC LIMIT 1 OFFSET ?").get(scopeId, keep - 1);
+        if (cutoff) {
+          const result = db.prepare("DELETE FROM dream_runs WHERE scope_id = ? AND status = 'skipped' AND at < ?").run(scopeId, cutoff.at);
+          report.dreamRuns = Number(result.changes ?? 0);
+        }
+      }
+    } catch (error) {
+      report.errors.push(`dream_runs: ${error instanceof Error ? error.message : String(error)}`);
+    }
     try {
       const result = db.prepare(`
         UPDATE playbook_rules SET status = 'retired', updated_at = ?
@@ -1549,7 +1664,7 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
       // them out of active recall; the rows stay for inspection.
       const result = db.prepare(`
         UPDATE traces SET state = 'archived', updated_at = ?
-        WHERE scope_id = ? AND state = 'active'
+        WHERE scope_id = ? AND state = 'active' AND protected = 0
           AND (content LIKE '用户：<goal_round>%' OR content LIKE '<goal_round>%'
                OR (content LIKE '%Objective: "%' AND content LIKE '%Round: %'))
       `).run(at, scopeId);
@@ -1565,9 +1680,9 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     try {
       // Working memory is a small L1 layer. Unpinned items that nobody updated
       // for weeks are stale by definition; pinned ones always stay.
-      const ttlDays = Math.max(1, Number(config.workingTtlDays ?? 14));
+      const ttlDays = Math.max(1, Number(config.workingTtlDays ?? 7));
       const cutoff = new Date(now - ttlDays * 86_400_000).toISOString();
-      const result = db.prepare('DELETE FROM working_items WHERE scope_id = ? AND pinned = 0 AND created_at < ?').run(scopeId, cutoff);
+      const result = db.prepare('DELETE FROM working_items WHERE scope_id = ? AND pinned = 0 AND COALESCE(updated_at, created_at) < ?').run(scopeId, cutoff);
       report.working = result.changes;
     } catch (error) {
       report.errors.push(`working: ${error instanceof Error ? error.message : String(error)}`);
@@ -1896,6 +2011,7 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
           return String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''));
         });
         const lines = [];
+        const renderedIds = [];
         let used = 0;
         let omitted = 0;
         for (const rule of rules) {
@@ -1911,9 +2027,9 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
           const line = `- [${rule.id}] ${rule.title}：${body}（helpful=${rule.helpful} harmful=${rule.harmful}${rule.validTo ? ` · 到期 ${rule.validTo}` : ''}）`;
           const cost = estimateTokens(line);
           if (used + cost > budget) { omitted += 1; continue; }
-          lines.push(line); used += cost;
+          lines.push(line); used += cost; renderedIds.push(rule.id);
         }
-        return { text: lines.length ? lines.join('\n') : '', count: lines.length, omitted, budget };
+        return { text: lines.length ? lines.join('\n') : '', count: lines.length, omitted, budget, ids: renderedIds };
       },
     },
     asOf: ({ subject, predicate = null, at = null, mode = 'historical', includeDisputed = true, scopeId = config.scope } = {}) => {      const entity = entities.findByName(scopeId, subject);
@@ -2046,15 +2162,31 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
       return { targetTraceId, extractedTraceId: extractedId, chars: content.length };
     },
     flushLlmFacts,
-    recallTiered: ({ query, limit = 20, permBudget = 700, hotBudget = 900, coldBudget = 400, scopeId = config.scope, includeArchived = false } = {}) => {
-      const result = search(query, { limit, budget: permBudget + hotBudget + coldBudget, scopeId, includeArchived, gate: config.injectionGate === false ? 'none' : 'inject', noBudget: true });
-      const selection = selectTiers(result.items, { budgets: { perm: permBudget, hot: hotBudget, cold: coldBudget } });
-      return { query, result, selection, text: renderTiers(selection) };
+    recallTiered: ({ query, limit = 20, budget, permBudget, hotBudget, coldBudget, scopeId = config.scope, includeArchived = false } = {}) => {
+      const explicit = permBudget != null || hotBudget != null || coldBudget != null;
+      const tiers = (!explicit && budget != null)
+        ? scaleTierBudgets(budget)
+        : {
+          perm: permBudget ?? DEFAULT_TIER_BUDGETS.perm,
+          hot: hotBudget ?? DEFAULT_TIER_BUDGETS.hot,
+          cold: coldBudget ?? DEFAULT_TIER_BUDGETS.cold,
+        };
+      const result = search(query, { limit, budget: tiers.perm + tiers.hot + tiers.cold, scopeId, includeArchived, gate: config.injectionGate === false ? 'none' : 'inject', noBudget: true });
+      const selection = selectTiers(result.items, { budgets: tiers });
+      return { query, result, selection, budgets: tiers, text: renderTiers(selection) };
     },
-    recallTieredAsync: async ({ query, limit = 20, permBudget = 700, hotBudget = 900, coldBudget = 400, scopeId = config.scope, includeArchived = false } = {}) => {
-      const result = await searchAsync(query, { limit, budget: permBudget + hotBudget + coldBudget, scopeId, includeArchived, gate: config.injectionGate === false ? 'none' : 'inject', noBudget: true });
-      const selection = selectTiers(result.items, { budgets: { perm: permBudget, hot: hotBudget, cold: coldBudget } });
-      return { query, result, selection, text: renderTiers(selection) };
+    recallTieredAsync: async ({ query, limit = 20, budget, permBudget, hotBudget, coldBudget, scopeId = config.scope, includeArchived = false } = {}) => {
+      const explicit = permBudget != null || hotBudget != null || coldBudget != null;
+      const tiers = (!explicit && budget != null)
+        ? scaleTierBudgets(budget)
+        : {
+          perm: permBudget ?? DEFAULT_TIER_BUDGETS.perm,
+          hot: hotBudget ?? DEFAULT_TIER_BUDGETS.hot,
+          cold: coldBudget ?? DEFAULT_TIER_BUDGETS.cold,
+        };
+      const result = await searchAsync(query, { limit, budget: tiers.perm + tiers.hot + tiers.cold, scopeId, includeArchived, gate: config.injectionGate === false ? 'none' : 'inject', noBudget: true });
+      const selection = selectTiers(result.items, { budgets: tiers });
+      return { query, result, selection, budgets: tiers, text: renderTiers(selection) };
     },
     get,
     timeline,

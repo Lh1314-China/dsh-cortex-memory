@@ -39,6 +39,8 @@ export function createCompressionEngine({ traces, summaries, facts = null, entit
       const covered = coverageOf(trace, { summaries: threadSummaries, facts: factList });
       const evergreen = evergreenKinds.includes(String(trace.kind ?? ''));
       const eligible = !evergreen
+        // 2026-12-05 夜（允复核指出）：钉住的记忆不许被压缩归档。
+        && Number(trace.protected ?? 0) !== 1
         && ageDays >= (config.compression?.minAgeDays ?? 7)
         && retrievability < (config.compression?.retrievability ?? 0.5)
         && Number(trace.importance) < (config.compression?.importance ?? 0.35)

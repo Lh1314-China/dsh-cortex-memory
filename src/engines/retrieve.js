@@ -1,8 +1,10 @@
 import { retrievability } from '../memory/dsr.js';
-import { estimateTokens, jaccard, overlapScore, tokens } from '../memory/tokenizer.js';
+import { estimateTokens, jaccard, overlapScore, tokens, tokensCached } from '../memory/tokenizer.js';
 import { daysBetween, nowIso } from '../core/time.js';
 import { matchesFilters } from '../memory/query.js';
 import { competingFactor, withSuppression } from './inhibition.js';
+import { expansionVariants } from './query-expansion.js';
+import { linearRerank } from './linear-rerank.js';
 
 const INTENT_RULES = [
   [/昨天|今天|明天|上周|上个月|去年|什么时候|多久|时间|日期|几点|temporal/i, 'temporal'],
@@ -78,38 +80,46 @@ const AUTHOR_WEIGHT = Object.freeze({
   derived: 0.85,
 });
 
-function candidateFromTrace(trace, fusion, intent, now, decay, weights = null, queryTokens = null, inhibition = null) {
+function candidateFromTrace(trace, fusion, intent, now, decay, weights = null, queryTokens = null, inhibition = null, expandTokens = null, expandMatchFactor = 0.5) {
   const recency = retrievability(trace.stability, daysBetween(trace.lastAccessAt || trace.recordedAt, now), decay);
   const access = Math.log1p(Number(trace.accessCount) || 0) / Math.log1p(50);
   const w = { ...(INTENT_WEIGHTS[intent] || INTENT_WEIGHTS.fact), ...(weights ?? {}) };
   const fusionScore = typeof fusion === 'number' ? fusion : Number(fusion?.score) || 0;
   const text = `${trace.title ?? ''} ${trace.content ?? ''} ${trace.summary ?? ''}`;
-  const textTokens = tokens(text);
+  // 2026-12-05 助手：同一条痕迹会反复出现在多次搜索里，走带缓存的取词（结果与 tokens() 完全一致）
+  const textTokens = tokensCached(`${trace.id}|${text.length}`, text);
   const match = queryCoverage(queryTokens, textTokens);
+  // 2026-12-06 助手（路线 A）：如果这条痕迹含查询的某个同义说法，
+  // 它对该查询的「匹配度」不应被原查询词覆盖不足一票否决。
+  // 只给到五折（0.5），且 exact 仍然只认原查询全覆盖 —— 不给同义词发「精确命中」的名分。
+  const expandMatch = expandTokens && expandTokens.size > 0 ? queryCoverage(expandTokens, textTokens) : 0;
+  const effectiveMatch = Math.max(match, expandMatch * expandMatchFactor);
   const authorBoost = AUTHOR_WEIGHT[String(trace.authorKind ?? 'captured')] ?? 1;
   const utility = (w.fusion * fusionScore
     + w.importance * Number(trace.importance || 0)
     + w.recency * recency
     + w.confidence * Number(trace.confidence || 0)
     + w.access * access
-    + w.match * match
+    + w.match * effectiveMatch
     + w.exact * (match >= 0.999 ? 1 : 0)) * (inhibition ? competingFactor(trace.metadata, now, inhibition) : 1) * authorBoost;
+  // 2026-12-05 助手：原来 snippet(trace) 在同一个返回对象里算两次（snippet 和 cost）
+  const snip = snippet(trace);
   return {
     id: trace.id,
     type: 'trace',
     layer: trace.kind === 'identity' ? 'L0' : trace.kind === 'reflection' ? 'L5' : 'L2',
     title: trace.title || trace.kind,
-    snippet: snippet(trace),
+    snippet: snip,
     text,
     tokenSet: textTokens,
     utility,
     recency,
-    match,
+    match: effectiveMatch,
     importance: Number(trace.importance || 0),
     confidence: Number(trace.confidence || 0),
     validAt: trace.validAt,
     recordedAt: trace.recordedAt,
-    cost: Math.max(16, estimateTokens(snippet(trace))),
+    cost: Math.max(16, estimateTokens(snip)),
     sources: fusion.sources,
     attachments: Array.isArray(trace.metadata?.attachments) ? trace.metadata.attachments.length : 0,
     trace,
@@ -158,12 +168,12 @@ export function selectPortfolio(candidates, {
   return { selected, dropped, used, budget };
 }
 
-export function createRetrievalEngine({ traces, facts = null, graph = null, vector = null, policy = null, config = {} } = {}) {
+export function createRetrievalEngine({ traces, facts = null, graph = null, vector = null, policy = null, config = {}, reranker = null } = {}) {
   const defaults = {
     budget: config.contextBudget ?? 2200,
-    limit: config.resultLimit ?? 12,
+    limit: config.resultLimit ?? 20,
     ftsLimit: config.ftsLimit ?? 40,
-    k: 60,
+    k: 20,
     lambda: config.mmrLambda ?? 0.35,
     mu: config.costPenalty ?? 0.08,
     recentMinMatch: config.recentMinMatch ?? 0.12,
@@ -172,7 +182,24 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
     // invalidated fact) is historical: keep it searchable but rank it below the
     // replacement. Without this, overwrite correctness lived only in the fact
     // layer while retrieval still surfaced the old sentence.
-    retiredPenalty: config.retiredPenalty ?? 0.25,
+    retiredPenalty: config.retiredPenalty ?? 0.7,
+    // 2026-12-06 助手（路线 A）：查询扩展出来的每个说法单独做一路 FTS。
+    // 权重接近 fts（1.0），因为它提供的也是一条**精确措辞**证据，不是模糊提示。
+    expandWeight: config.expandWeight ?? 0.9,
+    // 同义说法命中后 match 的折算系数：只补「原查询词覆盖不足」的场，不重排已经匹配得很好的结果。
+    expandMatchFactor: config.expandMatchFactor ?? 0.5,
+    // 2026-12-06 助手：可选 deep-rerank。默认关；开启后先取深候选，再用 HTTP reranker 重排。
+    // 5.8~14.5 秒/查询（CPU int8），只适合显式“慢速深检索”，不放进默认路径。
+    rerankInSearch: config.rerankInSearch === true,
+    rerankLimit: config.rerankLimit ?? 50,
+    rerankBudget: config.rerankBudget ?? 8000,
+    // 2026-12-06 助手：线性重排。默认关；候选级 40 维特征，打分近零延迟。
+    // 候选池预算 16000 是为了真能选出 100 条（8000 时实测只选到 58~64 条，
+    // 与模型训练/冻结时的 100 候选口径不一致）。最终返回仍守用户 budget。
+    linearRerank: config.linearRerank === true,
+    linearRerankPool: config.linearRerankPool ?? 100,
+    linearRerankMin: config.linearRerankMin ?? 12,
+    linearRerankBudget: config.linearRerankBudget ?? 16000,
     decay: config.dsr?.decay ?? -0.5,
     inhibition: config.features?.inhibition === true
       ? {
@@ -183,6 +210,28 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
       }
       : null,
   };
+
+  // 深排是否真的会跑：把「请求了但被静默跳过」的情况变成可观测的 reason。
+  function linearDecision(query, limit, option) {
+    const requested = option === true || (option === undefined && defaults.linearRerank);
+    if (!requested || option === false) return { requested: false, ok: false, reason: 'off' };
+    if (limit < defaults.linearRerankMin) return { requested: true, ok: false, reason: 'limit-below-min' };
+    if (!/[\u4e00-\u9fff]/.test(String(query ?? ''))) return { requested: true, ok: false, reason: 'non-chinese' };
+    return { requested: true, ok: true, reason: null };
+  }
+
+  function capByBudget(items, budget, limit = Number.POSITIVE_INFINITY) {
+    const capped = [];
+    let spent = 0;
+    for (const item of items) {
+      if (capped.length >= limit) break;
+      const cost = Number(item.cost) || 0;
+      if (spent + cost > budget) break;
+      capped.push(item);
+      spent += cost;
+    }
+    return capped;
+  }
 
   function searchSources(query, { scopeId = 'global', limit = 12, now = Date.now(), includeArchived = false, includeRetired = false, weights = null, filters = null, vectorHits = null, gate = 'none' } = {}, intent = 'fact') {
     const queryTokens = tokens(query);
@@ -195,6 +244,12 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
     const retiredEvents = (() => {
       if (!facts || typeof facts.list !== 'function') return null;
       try {
+        // 2026-12-05 助手：优先走「只取 source_event_id 一列」的窄查询；
+        // 老仓库没有该方法时退回原来的全行路径（向后兼容）。
+        if (typeof facts.invalidatedEventIds === 'function') {
+          const ids = facts.invalidatedEventIds(scopeId, { limit: 2000 });
+          return ids.length ? new Set(ids) : null;
+        }
         const rows = facts.list({ scopeId, status: 'invalidated', limit: 2000 });
         if (!rows.length) return null;
         const set = new Set();
@@ -226,6 +281,42 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
     } catch (error) {
       sourceTrace.push({ source: 'fts', ok: false, error: error instanceof Error ? error.message : String(error) });
     }
+    // 查询扩展（2026-12-06 · 路线 A）：把查询里的人话扩成库里真出现过的说法，
+    // 每个说法**单独**做一路 FTS，再与主检索在 RRF 里合并。
+    // 为什么不拼成一个长查询：buildMatchQuery 只取前 24 个 token 且全 OR，
+    // 实测 key-vault 单独检索 gold 第 5，拼进长查询后掉到第 18。
+    // 特异性闸门：中文变体若把候选池填满（模板 127 行、上线 80 行），说明它在库里是大词，
+    // 整路丢弃；含拉丁词的变体（key-vault / oneclick）天然是多 token AND，池满也保留。
+    let expandLists = 0;
+    const expandTokenMap = new Map();
+    const variants = expansionVariants(query);
+    if (variants.length && typeof traces.searchFts === 'function') {
+      const variantLimit = Math.max(limit * 3, defaults.ftsLimit);
+      for (const variant of variants) {
+        try {
+          // 变体是「一个说法」，必须整词命中：key-vault 若按 OR 会变成 key OR vault，
+          // 55 行的精确短语膨胀成几百行，gold 直接被挤出候选池。
+          const hits = traces.searchFts(variant, { scopeId, limit: variantLimit, includeArchived, mode: 'and' });
+          const variantTokens = tokens(variant);
+          // 特异性闸门：中文变体若把候选池填满（模板/人设/归档候选/上线），说明它在库里是大词，
+          // 前几名也多是同话题噪声；整路丢弃。含拉丁词的变体（key-vault / oneclick）天然是
+          // 多 token AND，仍保留 —— 它们池满时前几名依然是强证据。
+          const latin = /[a-z0-9]/i.test(variant);
+          if (hits.length === 0 || (hits.length >= variantLimit && !latin)) continue;
+          lists.push({ name: 'expand', weight: defaults.expandWeight, items: hits });
+          expandLists += 1;
+          // 记下「这条痕迹是凭哪个说法的词命中的」，给它的 match 计分用。
+          for (const hit of hits) {
+            let set = expandTokenMap.get(hit.id);
+            if (!set) { set = new Set(); expandTokenMap.set(hit.id, set); }
+            for (const token of variantTokens) set.add(token);
+          }
+        } catch (error) {
+          sourceTrace.push({ source: 'expand', ok: false, variant, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (expandLists > 0) sourceTrace.push({ source: 'expand', ok: true, count: expandLists, variants });
+    }
     try {
       const recent = traces.list({ scopeId, state: 'active', limit: Math.max(limit * 4, 50) });
       recentCount = recent.length;
@@ -255,6 +346,10 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
       }
     }
     if (vector && (vectorHits !== null || typeof vector.search === 'function')) {
+      // 2026-12-06 三方复核一致点：同步 search() 在 async embedder 下会跳过语义通道。
+      // 原来这里照样报 ok:true/count:0 —— 调用方会以为是「记忆里没有」。现在如实报 ok:false。
+      const usedAsync = vectorHits !== null;
+      const skipBefore = (() => { try { return vector?.status?.()?.syncSkip?.at ?? 0; } catch { return 0; } })();
       try {
         const hits = vectorHits !== null
           ? vectorHits
@@ -268,8 +363,21 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
           seen.add(hit.traceId);
           items.push(trace);
         }
-        if (items.length) lists.push({ name: 'vector', weight: 0.8, items });
-        sourceTrace.push({ source: 'vector', ok: true, count: items.length });
+        if (items.length) lists.push({ name: 'vector', weight: 3.0, items });
+        // 2026-12-06 寒复核：把「这次扫了多少、有没有被截断」带到结果里，
+        // 只放 status() 里的话调用方看不见（静默截断）。scan 为 null 表示不适用/未跑。
+        const scan = (() => {
+          try { return vector?.status?.()?.scan ?? null; } catch { return null; }
+        })();
+        const skip = (() => { try { return vector?.status?.()?.syncSkip ?? null; } catch { return null; } })();
+        const skippedSync = !usedAsync && Boolean(skip) && (skip.at ?? 0) > skipBefore;
+        sourceTrace.push({
+          source: 'vector',
+          ok: !skippedSync,
+          count: items.length,
+          ...(skippedSync ? { reason: skip.reason, semantic: 'unavailable' } : { semantic: usedAsync ? 'async' : 'sync' }),
+          scan,
+        });
       } catch (error) {
         sourceTrace.push({ source: 'vector', ok: false, error: error instanceof Error ? error.message : String(error) });
       }
@@ -280,19 +388,22 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
     const fallbacks = [];
     let gated = 0;
     let retiredSkipped = 0;
+    // 2026-12-05 助手：一次批量取回所有融合候选，替代循环内逐个 traces.get（profile 里 22%）。
+    // 老仓库没有 getMany 时退回原路径。
+    const preloaded = typeof traces.getMany === 'function' ? traces.getMany([...fused.keys()]) : null;
     for (const [id, entry] of fused) {
-      const trace = traces.get(id);
+      const trace = preloaded ? preloaded.get(id) : traces.get(id);
       if (!trace || trace.state === 'archived' && !includeArchived) continue;
       if (filters && !matchesFilters(trace, filters)) continue;
-      const candidate = candidateFromTrace(trace, { ...entry, score: normalize(entry.score, maxFusion) }, intent, now, defaults.decay, weights, queryTokens, defaults.inhibition);
+      const candidate = candidateFromTrace(trace, { ...entry, score: normalize(entry.score, maxFusion) }, intent, now, defaults.decay, weights, queryTokens, defaults.inhibition, expandTokenMap.get(trace.id) ?? null, defaults.expandMatchFactor);
       // Historical sentence whose fact was superseded. Default recall drops it
       // (the replacement answers the question); an explicit includeRetired keeps
       // it, ranked below live memories.
       if (retiredEvents && retiredEvents.has(trace.eventId)) {
-        if (!includeRetired) {
-          retiredSkipped += 1;
-          continue;
-        }
+        // 2026-12-06 助手：「来源事实被作废」不等于「这条痕迹对当前查询没用」。
+        // 实测有一条 FTS 排第 1 的记录因为这里 continue 而整个消失。
+        // 改成降权保留（× retiredPenalty）并标记 retired，让调用方自己判断。
+        if (!includeRetired) retiredSkipped += 1;
         candidate.utility *= defaults.retiredPenalty;
         candidate.retired = true;
       }
@@ -300,7 +411,7 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
       // the recency list or the soft FTS fallback. Strong sources still pass.
       // High importance is allowed to bypass the match floor, preserving the
       // 0.4.11 behaviour for identity-grade memories.
-      const strongSource = (entry.sources ?? []).some((source) => ['fts', 'graph', 'vector', 'vector-ann', 'facts'].includes(source.name));
+      const strongSource = (entry.sources ?? []).some((source) => ['fts', 'graph', 'vector', 'vector-ann', 'facts', 'expand'].includes(source.name));
       if (gate === 'inject' && !strongSource
           && candidate.match < defaults.recentMinMatch
           && candidate.importance < defaults.recentImportanceFloor) {
@@ -316,10 +427,15 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
       fallbacks.sort((a, b) => b.importance - a.importance || b.recency - a.recency);
       candidates.push(fallbacks[0]);
     }
+    // 2026-12-06 助手：fts/vector/graph 在上面已经各自 push 过一次（带上 ok/error 信息），
+    // 这里只补那些还没上报过的来源 —— 否则 sources 里同一条会出现两遍，
+    // 排查时看起来像「向量被算了两遍」。
+    const reported = new Set(sourceTrace.map((s) => s.source));
     for (const list of lists) {
+      if (reported.has(list.name)) continue;
       sourceTrace.push({ source: list.name, ok: true, count: list.items.length });
     }
-    return { candidates, sourceTrace, ftsCount, recentCount, gated, retiredSkipped };
+    return { candidates, sourceTrace, ftsCount, recentCount, gated, retiredSkipped, expandLists };
   }
 
   function search(query, {
@@ -332,6 +448,7 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
     filters = null,
     vectorHits = null,
     gate = 'none',
+    linearRerank: linearRerankOption = undefined,
   } = {}) {
     const started = Date.now();
     const intent = classifyIntent(query);
@@ -342,10 +459,16 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
     const effectiveBudget = activePolicy?.budget != null
       ? Math.max(64, Math.min(20000, Number(activePolicy.budget)))
       : budget;
-    const sources = searchSources(query, { scopeId, limit, now, includeArchived, includeRetired, weights: policyWeights, filters, vectorHits, gate }, intent);
+    const queryTokens = tokens(query);
+    const linear = linearDecision(query, limit, linearRerankOption);
+    const wantLinear = linear.ok;
+    let linearInfo = linear.requested && !linear.ok ? { ok: false, reason: linear.reason } : null;
+    const poolLimit = wantLinear ? Math.max(limit, defaults.linearRerankPool) : limit;
+    const searchBudget = wantLinear ? Math.max(effectiveBudget, defaults.linearRerankBudget) : effectiveBudget;
+    const sources = searchSources(query, { scopeId, limit: poolLimit, now, includeArchived, includeRetired, weights: policyWeights, filters, vectorHits, gate }, intent);
     const portfolio = selectPortfolio(sources.candidates, {
-      budget: effectiveBudget,
-      limit,
+      budget: searchBudget,
+      limit: poolLimit,
       lambda: defaults.lambda,
       mu: defaults.mu,
     });
@@ -379,7 +502,47 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
         }
       }
     }
-    const items = portfolio.selected.map((item) => ({
+    let selected = portfolio.selected;
+    if (wantLinear) {
+      try {
+        if (selected.length > limit) {
+          selected = linearRerank(selected, queryTokens, { now }).slice(0, limit);
+          linearInfo = {
+            ok: true,
+            candidates: portfolio.selected.length,
+            poolTarget: defaults.linearRerankPool,
+            selected: selected.length,
+          };
+        } else {
+          linearInfo = {
+            ok: false,
+            reason: 'few-candidates',
+            candidates: selected.length,
+            poolTarget: defaults.linearRerankPool,
+          };
+        }
+      } catch (error) {
+        selected = selected.slice(0, limit);
+        linearInfo = { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+      // 候选池预算只用于「选出 100 条」；最终返回仍必须守住用户给的预算。
+      const capped = capByBudget(selected, effectiveBudget, limit);
+      selected = capped;
+      if (linearInfo?.ok) {
+        linearInfo.selected = selected.length;
+        if (selected.length === 0) {
+          linearInfo = {
+            ok: false,
+            reason: 'budget',
+            candidates: portfolio.selected.length,
+            poolTarget: defaults.linearRerankPool,
+            selected: 0,
+          };
+        }
+      }
+    }
+    const used = selected.reduce((sum, item) => sum + (item.cost || 0), 0);
+    const items = selected.map((item) => ({
       id: item.id,
       type: item.type,
       layer: item.layer,
@@ -403,12 +566,14 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
       intent,
       scopeId,
       items,
-      budget: { used: portfolio.used, total: effectiveBudget },
+      budget: { used, total: effectiveBudget },
       trace: {
         elapsedMs: Date.now() - started,
         candidates: sources.candidates.length,
         gated: sources.gated ?? 0,
         retiredSkipped: sources.retiredSkipped ?? 0,
+        expandLists: sources.expandLists ?? 0,
+        linearRerank: linearInfo,
         selected: items.length,
         dropped: portfolio.dropped.length,
         sources: sources.sourceTrace,
@@ -419,18 +584,82 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
 
   async function searchAsync(query, options = {}) {
     if (!vector || typeof vector.searchAsync !== 'function') return search(query, options);
+    const started = Date.now();
     const limit = options.limit ?? defaults.limit;
+    const userBudget = options.budget ?? defaults.budget;
+    const useRerank = Boolean(reranker) && (options.rerank === true || defaults.rerankInSearch);
+    const deepLimit = useRerank ? Math.max(limit, defaults.rerankLimit) : limit;
+    const linear = linearDecision(query, limit, options.linearRerank);
+    const wantLinear = linear.ok;
+    const linearPool = wantLinear ? Math.max(limit, defaults.linearRerankPool) : limit;
+    const fetchLimit = Math.max(deepLimit, linearPool);
     let vectorHits = [];
     try {
       vectorHits = await vector.searchAsync(query, {
         scopeId: options.scopeId ?? 'global',
-        limit: Math.max(limit * 3, 20),
+        limit: Math.max(fetchLimit * 3, 20),
         includeArchived: options.includeArchived === true,
       });
     } catch {
       vectorHits = [];
     }
-    return search(query, { ...options, vectorHits });
+    const base = search(query, {
+      ...options,
+      budget: useRerank ? Math.max(userBudget, defaults.rerankBudget) : userBudget,
+      ...(useRerank ? { limit: deepLimit } : {}),
+      vectorHits,
+    });
+    if (!useRerank) return base;
+    try {
+      // 只把 snippet 交给重排器，避免把完整正文（可能含敏感内容）发到外部服务。
+      const docs = base.items.map((item) => item.snippet || item.title || '');
+      const ranked = await reranker.rerank(query, docs, { topN: docs.length });
+      const seen = new Set();
+      const ordered = [];
+      for (const row of ranked) {
+        const item = base.items[row.index];
+        if (!item || seen.has(item.id)) continue;
+        seen.add(item.id);
+        ordered.push(item);
+      }
+      for (const item of base.items) {
+        if (!seen.has(item.id)) { seen.add(item.id); ordered.push(item); }
+      }
+      const items = capByBudget(ordered, userBudget, limit);
+      const used = items.reduce((sum, item) => sum + (item.cost || 0), 0);
+      const baseElapsed = Number(base.trace?.elapsedMs) || 0;
+      return {
+        ...base,
+        items,
+        budget: { ...base.budget, total: userBudget, used },
+        trace: {
+          ...base.trace,
+          elapsedMs: Date.now() - started,
+          rerank: {
+            ok: items.length > 0,
+            ...(items.length === 0 ? { reason: 'budget' } : {}),
+            model: reranker.model ?? null,
+            candidates: base.items.length,
+            selected: items.length,
+            elapsedMs: Math.max(0, Date.now() - started - baseElapsed),
+          },
+        },
+      };
+    } catch (error) {
+      // Fail open：重排服务挂了就按深检索的基线顺序返回，不假装成功。
+      const items = capByBudget(base.items, userBudget, limit);
+      const used = items.reduce((sum, item) => sum + (item.cost || 0), 0);
+      return {
+        ...base,
+        items,
+        budget: { ...base.budget, total: userBudget, used },
+        trace: {
+          ...base.trace,
+          elapsedMs: Date.now() - started,
+          rerank: { ok: false, error: error instanceof Error ? error.message : String(error) },
+        },
+      };
+    }
   }
 
   function timeline({ scopeId = 'global', aroundId, before = 5, after = 5, now = Date.now() } = {}) {

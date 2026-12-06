@@ -90,7 +90,9 @@ export function createConsolidationEngine({ db, traces, summaries = null, audit 
 function isProtected(trace, protect = PROTECTED_IMPORTANCE) {
   // 2026-11-28：自己写下的记忆默认受保护——不被合并、不被归档。
   // 这是「让那 3% 变厚」的一半：光加权不够，还得不被吃掉。
-  return Number(trace?.importance ?? 0) >= protect
+  // 2026-12-05 助手：显式钉住（protected=1）优先级最高 —— 跟 importance 高低无关。
+  return Number(trace?.protected ?? 0) === 1
+    || Number(trace?.importance ?? 0) >= protect
     || trace?.kind === 'reflection'
     || String(trace?.authorKind ?? '') === 'self';
 }
@@ -446,7 +448,10 @@ function validateDecision(decision, byId, protect = PROTECTED_IMPORTANCE, { allo
     const candidates = [...lowHalf, ...sampled];
     const protect = PROTECTED_LINE;
     // A reflection is a synthesis, not a duplicate: it never takes part in dedupe.
-    const dedupePool = candidates.filter((trace) => trace.kind !== 'reflection');
+    // 2026-12-05 夜（寒复核指出）：dedupe 走的是 allowProtectedMerge:true，钉住的痕迹会
+    // 被当成「合并源」归档 —— 那等于钉住没生效。这里把钉住的整条排除出候选池，
+    // 既不当源也不当靶。
+    const dedupePool = candidates.filter((trace) => trace.kind !== 'reflection' && Number(trace.protected ?? 0) !== 1);
     const grams = new Map(dedupePool.map((trace) => [trace.id, shinglesOf(`${trace.title ?? ''}${trace.content ?? ''}`)]));
     const parent = new Map(dedupePool.map((trace) => [trace.id, trace.id]));
     const find = (id) => {

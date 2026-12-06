@@ -3,6 +3,9 @@
  * safe autonomy tick, drains jobs, plans retention and checks invariants.
  * The interval is unref'ed so it never keeps a process alive by itself.
  */
+
+import { induceSkills } from '../engines/induct.js';
+
 export function createScheduler({
   cortex,
   intervalMs = 60_000,
@@ -32,6 +35,8 @@ export function createScheduler({
   // One wider consolidation pass a day, so the 30-minute delta trigger is not the
   // only thing that ever looks at the store.
   let lastDeepDay = '';
+  // 2026-12-05 夜：autoSkills 的「一天一次」闸门（与 lastDeepDay 同款）
+  let lastSkillsDay = '';
   const autoDreamDays = new Set();
   const edgeReviewSeen = new Set();
 
@@ -300,6 +305,38 @@ export function createScheduler({
     }
   }
 
+  /**
+   * 2026-12-05 夜：把 autoSkills 接上。
+   * 12-03 写好了配置（feature-overrides: autoSkills=true，why 写着
+   * 「scheduler 日频调 suggestSkills，候选进 skills 表」），也写好了引擎
+   * （engines/induct.js 的 induceSkills），但两头从没接上 ——
+   * 配置在代码里 0 处引用、引擎 0 个调用方。
+   * 这里接成「一天一次」，**只建 candidate，不自动升 active**（升迁仍要显式）。
+   */
+  function runAutoSkills(report) {
+    if (cortex.config?.features?.autoSkills === false) return;
+    const scopeId = cortex.config?.scope ?? 'global';
+    if (typeof cortex.scopeWritable === 'function' && !cortex.scopeWritable(scopeId)) return;
+    const day = localDayOf(now());
+    if (lastSkillsDay === day) return;
+    const traces = cortex.repos?.traces ?? null;
+    const skills = cortex.repos?.skills ?? null;
+    if (!traces || !skills) {
+      report.steps.autoSkills = { skipped: 'no-repo' };
+      return;
+    }
+    try {
+      const result = induceSkills({ traces, skills, scopeId, minSupport: 4, limit: 3 });
+      lastSkillsDay = day;
+      report.steps.autoSkills = {
+        created: result.count,
+        suggestions: result.suggestions?.length ?? 0,
+      };
+    } catch (error) {
+      report.steps.autoSkills = { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   async function runAutoDedupe(report) {
     if (!cortex.consolidation?.dedupe) return;
     if (cortex.config?.dedupeOnSchedule === false) return;
@@ -417,6 +454,12 @@ export function createScheduler({
       await runAutoDedupe(report);
     } catch (error) {
       report.steps.autoDedupe = { error: error instanceof Error ? error.message : String(error) };
+    }
+    try {
+      // 2026-12-05 夜：autoSkills 接线（配置与引擎此前两头悬空）
+      runAutoSkills(report);
+    } catch (error) {
+      report.steps.autoSkills = { error: error instanceof Error ? error.message : String(error) };
     }
     try {
       await runGraphAuto(report);

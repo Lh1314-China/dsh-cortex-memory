@@ -40,13 +40,16 @@ const TOOL_NAMES = [
   'cortex_guard',
   'cortex_health',
   'cortex_identity',
+  'cortex_import_powang',
   'cortex_inhibition',
   'cortex_intention',
   'cortex_life',
+  'cortex_protect',
   'cortex_reflect',
   'cortex_retag',
   'cortex_search',
   'cortex_self',
+  'cortex_skill',
   'cortex_tick',
   'cortex_timeline',
   'cortex_window',
@@ -59,7 +62,8 @@ const ACTION_ENUMS = {
   cortex_playbook: ['add', 'list', 'get', 'vote', 'retire', 'render', 'suggest', 'approve'],
   cortex_tick: ['run', 'status'],
   cortex_digest: ['daily'],
-  cortex_working: ['add', 'list', 'pin', 'remove', 'purge'],
+  cortex_working: ['add', 'list', 'pin', 'lane', 'remove', 'purge'],
+  cortex_skill: ['list', 'get', 'record', 'promote'],
   cortex_goal: ['add', 'list', 'update', 'complete'],
   cortex_compress: ['evaluate', 'compress', 'revive'],
   cortex_life: ['diary-generate', 'diary-write', 'diary-list', 'diary-forget', 'dream', 'sleep', 'sleep-runs'],
@@ -78,6 +82,9 @@ const REQUIRED_FIELDS = {
   cortex_tick: ['action'],
   cortex_digest: ['action'],
   cortex_working: ['action'],
+  cortex_skill: ['action'],
+  cortex_import_powang: [],
+  cortex_protect: ['id'],
   cortex_goal: ['action'],
   cortex_compress: ['action'],
   cortex_life: ['action'],
@@ -103,7 +110,7 @@ const REQUIRED_FIELDS = {
   cortex_health: [],
 };
 
-const CONCURRENCY_SAFE = new Set(['cortex_search', 'cortex_as_of', 'cortex_get', 'cortex_timeline', 'cortex_self', 'cortex_health', 'cortex_window', 'cortex_audit']);
+const CONCURRENCY_SAFE = new Set(['cortex_search', 'cortex_as_of', 'cortex_get', 'cortex_timeline', 'cortex_self', 'cortex_health', 'cortex_window', 'cortex_audit', 'cortex_skill']);
 
 const FEEDBACK_SIGNALS = ['used', 'helpful', 'ignored', 'incorrect', 'corrected', 'again', 'good', 'easy', 'hard'];
 
@@ -158,12 +165,12 @@ function idOf(text, prefix) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('tool registry exposes exactly the 28 documented tools', () => {
+test('tool registry exposes exactly the 31 documented tools', () => {
   const harness = makeHarness();
   try {
     const names = Object.keys(harness.tools).sort();
     assert.deepEqual(names, TOOL_NAMES.slice().sort());
-    assert.equal(names.length, 28);
+    assert.equal(names.length, 31);
     assert.equal(new Set(names).size, names.length);
     for (const name of names) {
       assert.equal(harness.tools[name].name, name);
@@ -925,17 +932,17 @@ test('cortex_emotion: detect, record, affect, events and lexicon', async () => {
     assert.equal(await call(tools.cortex_emotion, { action: 'affect' }), '（情感库还没有形成态度）');
     assert.equal(await call(tools.cortex_emotion, { action: 'events' }), '（没有情绪事件）');
 
-    text = await call(tools.cortex_emotion, { action: 'record', text: '助手很开心，也很喜欢澈澈。', target: '澈澈' });
+    text = await call(tools.cortex_emotion, { action: 'record', text: '助手很开心，也很喜欢用户。', target: '用户' });
     assert.match(text, /^已记情绪事件 emo_/);
-    assert.match(text, /喜、爱 → 澈澈/);
-    text = await call(tools.cortex_emotion, { action: 'record', text: '助手有点难过。', target: '澈澈' });
+    assert.match(text, /喜、爱 → (用户|你)/);
+    text = await call(tools.cortex_emotion, { action: 'record', text: '助手有点难过。', target: '用户' });
     assert.match(text, /^已记情绪事件 emo_/);
 
     text = await call(tools.cortex_emotion, { action: 'affect' });
-    assert.equal(text, '澈澈：又喜又爱（2 次）');
+    assert.match(text, /^(用户|你)：又喜又爱（2 次）$/);
     text = await call(tools.cortex_emotion, { action: 'events', limit: 1 });
     assert.equal(text.split('\n').length, 1);
-    assert.match(text, /澈澈/);
+    assert.match(text, /(用户|你)/);
     assert.match(text, /助手/);
     text = await call(tools.cortex_emotion, { action: 'events', limit: 10 });
     assert.match(text, /助手很开心/);
@@ -943,7 +950,7 @@ test('cortex_emotion: detect, record, affect, events and lexicon', async () => {
 
     const eventCount = cortex.emotion.events({ limit: 10 }).length;
     assert.equal(eventCount, 2);
-    text = await call(tools.cortex_emotion, { action: 'record', text: '今天只是普通的一天。', target: '澈澈' });
+    text = await call(tools.cortex_emotion, { action: 'record', text: '今天只是普通的一天。', target: '用户' });
     assert.equal(text, '没有命中情绪词。');
     assert.equal(cortex.emotion.events({ limit: 10 }).length, eventCount);
   } finally {
@@ -1091,7 +1098,7 @@ test('cortex_working: add, list, pin, remove and purge expired entries', async (
 
     text = await call(tools.cortex_working, { action: 'list' });
     assert.match(text, new RegExp(`\\[pin\\] ${second}`));
-    assert.match(text, new RegExp(`- ${first} \\(0\\.5\\)`));
+    assert.match(text, new RegExp(`^- ${first} \\[life\\] \\(0\\.5\\)`, 'm'));
     assert.match(text, /别忘米饭/);
 
     text = await call(tools.cortex_working, { action: 'pin', id: first, pinned: true });

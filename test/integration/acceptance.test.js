@@ -343,14 +343,16 @@ test('journey 4: conflicting facts supersede by date, dispute when simultaneous,
     });
     assert.deepEqual(atOldEra.map((fact) => fact.id), [oldFactId]);
 
-    // Default recall answers with the current preference and drops the retired
-    // trace; the audit path brings it back, ranked below the live one.
+    // Default recall answers with the current preference, and keeps the
+    // superseded trace at a penalty with retired=true (so callers can decide);
+    // includeRetired still makes the audit path explicit.
     const searched = harness.cortex.search('咖啡', { now: BASE_MS, limit: 8 });
     const newIndex = searched.items.findIndex((item) => item.id === newWrite.trace.id);
     const oldIndex = searched.items.findIndex((item) => item.id === oldWrite.trace.id);
     assert.ok(newIndex >= 0, 'the current preference should be searchable');
-    assert.equal(oldIndex, -1, 'a retired trace is not recalled by default');
-    assert.ok(searched.trace.retiredSkipped >= 1, 'the retired trace is counted as skipped');
+    assert.ok(oldIndex > newIndex, 'a retired trace is demoted below the live one, not silently promoted');
+    assert.equal(searched.items[oldIndex].retired, true, 'the retired trace is marked retired');
+    assert.ok(searched.trace.retiredSkipped >= 1, 'the retired trace is counted as demoted/skipped');
 
     const withRetired = harness.cortex.search('咖啡', { now: BASE_MS, limit: 8, includeRetired: true });
     const auditNew = withRetired.items.findIndex((item) => item.id === newWrite.trace.id);

@@ -10,6 +10,7 @@ function rowToWorking(row) {
     id: row.id,
     scopeId: row.scope_id,
     kind: row.kind,
+    lane: row.lane ?? 'auto',
     text: row.text,
     priority: Number(row.priority),
     pinned: Number(row.pinned) === 1,
@@ -18,6 +19,30 @@ function rowToWorking(row) {
     updatedAt: row.updated_at,
     expiresAt: row.expires_at,
   };
+}
+
+/**
+ * 2026-12-04：按 kind 推断工作记忆的分道。
+ * self = 身份/情感/关系；work = 工程待办/技术任务；life = 生活日常。
+ * 老行（lane='auto'）读取时走这里；写入时显式 lane 优先。
+ */
+export function deriveLane(kind, text = '') {
+  const k = String(kind || '').toLowerCase();
+  if (k === 'todo' || k === 'task' || k === 'todo_list' || k === 'backlog') return 'work';
+  if (k === 'identity') return 'self';
+  if (k === 'focus') {
+    // focus 类历史上混用：只认强工程词，避免「把照片文件整理一下」「周末出行方案」被误判成 work。
+    const t = String(text || '');
+    if (/DSH|插件|代码仓库|备份|重启|验收|发布|commit|npm|node_modules|迁移脚本|SQLite|sqlite/.test(t)) return 'work';
+    return 'life';
+  }
+  return 'life';
+}
+
+function resolveLane(lane, kind, text) {
+  const clean = String(lane || '').toLowerCase();
+  if (clean === 'self' || clean === 'work' || clean === 'life') return clean;
+  return deriveLane(kind, text);
 }
 
 export function createWorkingStore(db) {
@@ -41,25 +66,36 @@ export function createWorkingStore(db) {
     return bestScore >= DEDUPE_THRESHOLD ? rowToWorking(best) : null;
   }
 
-  function add({ scopeId = 'global', kind = 'focus', text, priority = 0.5, pinned = false, sourceTraceId = null, ttlMs = null, at = Date.now(), dedupe = true } = {}) {
+  function add({ scopeId = 'global', kind = 'focus', lane = null, text, priority = 0.5, pinned = false, sourceTraceId = null, ttlMs = null, at = Date.now(), dedupe = true } = {}) {
     const value = String(text ?? '').trim();
     if (!value) throw new Error('working item text is required');
+    const laneName = resolveLane(lane, kind, value);
     const now = nowIso(at);
     if (dedupe !== false) {
       const existing = nearDuplicate(scopeId, value);
       if (existing) {
         const keepText = value.length >= existing.text.length ? value : existing.text;
-        db.prepare('UPDATE working_items SET priority = ?, pinned = ?, text = ?, updated_at = ? WHERE id = ?')
-          .run(Math.max(clamp(priority, 0, 1), existing.priority), pinned || existing.pinned ? 1 : 0, keepText, now, existing.id);
+        // 2026-12-04：只有显式传了 lane 才覆盖——去重合并不该把 self 条目并成 life/work。
+        db.prepare(`UPDATE working_items SET priority = ?, pinned = ?, text = ?,
+          lane = CASE WHEN ? = 1 THEN ? ELSE lane END, updated_at = ? WHERE id = ?`)
+          .run(
+            Math.max(clamp(priority, 0, 1), existing.priority),
+            pinned || existing.pinned ? 1 : 0,
+            keepText,
+            lane ? 1 : 0,
+            laneName,
+            now,
+            existing.id,
+          );
         return get(existing.id);
       }
     }
     const id = makeId('wrk');
     const expiresAt = ttlMs ? new Date(at + Math.max(0, Number(ttlMs))).toISOString() : null;
     db.prepare(`
-      INSERT INTO working_items(id, scope_id, kind, text, priority, pinned, source_trace_id, created_at, updated_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, scopeId, kind, value, clamp(priority, 0, 1), pinned ? 1 : 0, sourceTraceId, now, now, expiresAt);
+      INSERT INTO working_items(id, scope_id, kind, text, priority, pinned, lane, source_trace_id, created_at, updated_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, scopeId, kind, value, clamp(priority, 0, 1), pinned ? 1 : 0, laneName, sourceTraceId, now, now, expiresAt);
     return get(id);
   }
 
@@ -67,23 +103,30 @@ export function createWorkingStore(db) {
     return rowToWorking(db.prepare('SELECT * FROM working_items WHERE id = ?').get(id));
   }
 
-  function list({ scopeId = 'global', includeExpired = false, limit = 50, at = Date.now() } = {}) {
+  function list({ scopeId = 'global', includeExpired = false, limit = 50, lane = null, at = Date.now() } = {}) {
     const count = Math.max(1, Math.min(200, Number(limit) || 50));
     const now = nowIso(at);
+    const laneFilter = lane ? ' AND lane = ?' : '';
+    const laneArgs = lane ? [String(lane)] : [];
     const rows = includeExpired
-      ? db.prepare('SELECT * FROM working_items WHERE scope_id = ? ORDER BY pinned DESC, priority DESC, updated_at DESC LIMIT ?').all(scopeId, count)
-      : db.prepare('SELECT * FROM working_items WHERE scope_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY pinned DESC, priority DESC, updated_at DESC LIMIT ?').all(scopeId, now, count);
+      ? db.prepare(`SELECT * FROM working_items WHERE scope_id = ?${laneFilter} ORDER BY pinned DESC, priority DESC, updated_at DESC LIMIT ?`).all(scopeId, ...laneArgs, count)
+      : db.prepare(`SELECT * FROM working_items WHERE scope_id = ? AND (expires_at IS NULL OR expires_at > ?)${laneFilter} ORDER BY pinned DESC, priority DESC, updated_at DESC LIMIT ?`).all(scopeId, now, ...laneArgs, count);
     return rows.map(rowToWorking);
   }
 
   function update(id, patch = {}) {
     const current = get(id);
     if (!current) return null;
-    db.prepare('UPDATE working_items SET priority = ?, pinned = ?, text = ?, updated_at = ? WHERE id = ?')
+    // 2026-12-04：允许显式改道（work/self/life），否则保持原 lane。
+    const lane = patch.lane
+      ? resolveLane(patch.lane, current.kind, patch.text ?? current.text)
+      : current.lane;
+    db.prepare('UPDATE working_items SET priority = ?, pinned = ?, text = ?, lane = ?, updated_at = ? WHERE id = ?')
       .run(
         patch.priority == null ? current.priority : clamp(patch.priority, 0, 1),
         patch.pinned == null ? (current.pinned ? 1 : 0) : (patch.pinned ? 1 : 0),
         patch.text == null ? current.text : String(patch.text),
+        lane,
         nowIso(),
         id,
       );

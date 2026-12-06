@@ -925,7 +925,7 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
           h('h4', {}, '容量上限'),
           data.capacity ? h('div', {}, [
             h('div', { key: 'l0', className: 'cortex-row' }, `人设 L0：${data.capacity.identityTokens} / ${data.capacity.identityBudget} tokens${data.capacity.identityTokens > data.capacity.identityBudget ? '（超出预算，注入会截断）' : ''}`),
-            h('div', { key: 'l1', className: 'cortex-row' }, `工作记忆 L1：${data.capacity.workingBudget} tokens`),
+            h('div', { key: 'l1', className: 'cortex-row' }, `工作记忆 L1：self ${data.capacity.workingBudgetSelf ?? '?'} / life ${data.capacity.workingBudgetLife ?? '?'} / work ${data.capacity.workingBudgetWork ?? '?'}（仅工程模式）tokens`),
             h('div', { key: 'prompt', className: 'cortex-row' }, `系统提示总预算：${data.capacity.promptBudget} tokens`),
             h('div', { key: 'ctx', className: 'cortex-row' }, `检索上下文：${data.capacity.contextBudget} tokens`),
             h('div', { key: 'tiers', className: 'cortex-row' }, `分层召回：perm ${data.capacity.tiers?.perm} / hot ${data.capacity.tiers?.hot} / cold ${data.capacity.tiers?.cold} tokens`),
@@ -2734,6 +2734,8 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
       const [error, setError] = useState('');
       const [detailId, setDetailId] = useState(null);
       const [timelineId, setTimelineId] = useState('');
+      // 2026-12-05 助手（硬约束④ 面板简单化）：诊断/运维页默认收起。
+      const [showAllTabs, setShowAllTabs] = useState(false);
 
       const loadSelf = useCallback(async () => {
         setSelfBusy(true);
@@ -2780,15 +2782,20 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
         ['settings', t('tabSettings')],
       ];
 
+      // 2026-12-05 助手：第一眼只给「常看的五个」，其余收进「更多」。
+      // 一个标签都没删 —— 只是默认不铺满一屏（原来 14 个并排，9 个是排障用的）。
+      const PRIMARY_TABS = new Set(['self', 'search', 'timeline', 'life', 'emotion']);
+      const visibleTabs = showAllTabs ? tabs : tabs.filter(([id]) => PRIMARY_TABS.has(id));
+
       const moveTab = (event, index) => {
         if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'Home' && event.key !== 'End') return;
         event.preventDefault();
         let next = index;
-        if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-        else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+        if (event.key === 'ArrowRight') next = (index + 1) % visibleTabs.length;
+        else if (event.key === 'ArrowLeft') next = (index - 1 + visibleTabs.length) % visibleTabs.length;
         else if (event.key === 'Home') next = 0;
-        else if (event.key === 'End') next = tabs.length - 1;
-        const [nextId] = tabs[next];
+        else if (event.key === 'End') next = visibleTabs.length - 1;
+        const [nextId] = visibleTabs[next] ?? [];
         setTab(nextId);
         document.getElementById(`cortex-tab-${nextId}`)?.focus();
       };
@@ -2835,18 +2842,29 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
           h('button', { key: 'r', type: 'button', className: 'cortex-btn', onClick: loadSelf, disabled: selfBusy }, t('refresh')),
         ]),
         tab === 'self' && error ? h(ErrorBlock, { key: 'err', message: error, prefix: t('errorPrefix'), onRetry: loadSelf, retryLabel: t('retry') }) : null,
-        h('div', { key: 'tabs', className: 'cortex-tabs', role: 'tablist', 'aria-label': t('navLabel') }, tabs.map(([id, label], index) => h('button', {
-          key: id,
-          id: `cortex-tab-${id}`,
-          type: 'button',
-          role: 'tab',
-          'aria-selected': tab === id,
-          'aria-controls': `cortex-panel-${id}`,
-          tabIndex: tab === id ? 0 : -1,
-          className: `cortex-tab${tab === id ? ' on' : ''}`,
-          onClick: () => setTab(id),
-          onKeyDown: (event) => moveTab(event, index),
-        }, label))),
+        h('div', { key: 'tabs', className: 'cortex-tabs', role: 'tablist', 'aria-label': t('navLabel') }, [
+          ...visibleTabs.map(([id, label], index) => h('button', {
+            key: id,
+            id: `cortex-tab-${id}`,
+            type: 'button',
+            role: 'tab',
+            'aria-selected': tab === id,
+            'aria-controls': `cortex-panel-${id}`,
+            tabIndex: tab === id ? 0 : -1,
+            className: `cortex-tab${tab === id ? ' on' : ''}`,
+            onClick: () => setTab(id),
+            onKeyDown: (event) => moveTab(event, index),
+          }, label)),
+          // 「更多」不开 role=tab：它不是面板，是个开关。
+          h('button', {
+            key: 'more',
+            type: 'button',
+            className: 'cortex-tab cortex-tab-more',
+            'aria-expanded': showAllTabs,
+            title: showAllTabs ? '收起诊断页' : '展开诊断/运维页',
+            onClick: () => setShowAllTabs((value) => !value),
+          }, showAllTabs ? '‹ 收起' : `更多 ${tabs.length - visibleTabs.length} ›`),
+        ]),
         h('div', {
           key: tab,
           id: `cortex-panel-${tab}`,

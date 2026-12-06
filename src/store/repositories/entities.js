@@ -60,6 +60,31 @@ export function createEntityRepository(db) {
       .all(scopeId, count, skip).map(rowToEntity);
   }
 
+  // 2026-12-05 夜：graph.search 每轮要拿 500 个实体算种子权重，但只用到 name/aliases。
+  // 原来为这 500 行都跑 rowToEntity（含 aliases 的 JSON 解析），profile 里占搜索 12%。
+  function briefList({ scopeId = 'global', limit = 500 } = {}) {
+    const count = Math.max(1, Math.min(10000, Number(limit) || 500));
+    return db.prepare('SELECT id, name, aliases_json FROM entities WHERE scope_id = ? ORDER BY name ASC LIMIT ?')
+      .all(scopeId, count)
+      .map((row) => ({ id: row.id, name: row.name, aliases: asJsonArray(row.aliases_json) }));
+  }
+
+  // 排序后只有前几十个实体需要完整行 —— 一次 IN 查询取回，别为 500 条都构造对象。
+  function getMany(ids = []) {
+    const unique = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+    const out = new Map();
+    for (let i = 0; i < unique.length; i += 400) {
+      const chunk = unique.slice(i, i + 400);
+      const marks = chunk.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT * FROM entities WHERE id IN (${marks})`).all(...chunk);
+      for (const row of rows) {
+        const entity = rowToEntity(row);
+        if (entity) out.set(entity.id, entity);
+      }
+    }
+    return out;
+  }
+
   function search(scopeId, query, { limit = 20 } = {}) {
     const value = `%${String(query ?? '').trim().toLowerCase()}%`;
     if (value === '%%') return [];
@@ -68,5 +93,5 @@ export function createEntityRepository(db) {
       .all(scopeId, value, value, count).map(rowToEntity);
   }
 
-  return { get, findByName, upsert, list, search };
+  return { get, getMany, findByName, upsert, list, briefList, search };
 }
