@@ -20,6 +20,7 @@ export function createHealthEngine({
   identityStore = null,
   selfStore = null,
   config = {},
+  cost = null,
 } = {}) {
   if (!db || !events || !traces) throw new Error('health engine needs db, events and traces');
 
@@ -351,6 +352,12 @@ export function createHealthEngine({
       if (inhibition.count > 60) add('warn', 'INHIBITION_HIGH', `${inhibition.count} 条记忆正被抑制，可能压得太狠`, { count: inhibition.count });
     }
 
+    const costReport = typeof cost?.health === 'function' ? cost.health({ now }) : null;
+    if (costReport?.writeFailures > 0) {
+      add('warn', 'COST_LEDGER_WRITE_FAILED', `LLM 成本台账写库失败 ${costReport.writeFailures} 次（最近 ${String(costReport.lastFailureAt ?? '').slice(0, 19) || '未知'}）`, costReport);
+    } else if (costReport?.enabled) {
+      ok.push(`LLM 成本台账：今日 ${costReport.todayRows} 次调用 · 共 ${costReport.rows} 行`);
+    }
     let dbBytes = 0;
     try { dbBytes = config.dbFile && config.dbFile !== ':memory:' ? fs.statSync(config.dbFile).size : 0; } catch { dbBytes = 0; }
 
@@ -376,6 +383,7 @@ export function createHealthEngine({
         jobs: jobs?.counts?.() ?? {},
       },
       dbBytes,
+      cost: costReport,
       inhibition,
       capture,
       vectors,

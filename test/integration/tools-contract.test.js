@@ -27,6 +27,7 @@ const TOOL_NAMES = [
   'cortex_as_of',
   'cortex_audit',
   'cortex_playbook',
+  'cortex_cost',
   'cortex_consolidate',
   'cortex_compress',
   'cortex_design',
@@ -59,6 +60,7 @@ const TOOL_NAMES = [
 
 const ACTION_ENUMS = {
   cortex_consolidate: ['run', 'list', 'dedupe', 'preview', 'backfill'],
+  cortex_cost: ['status', 'report'],
   cortex_playbook: ['add', 'list', 'get', 'vote', 'retire', 'render', 'suggest', 'approve'],
   cortex_tick: ['run', 'status'],
   cortex_digest: ['daily'],
@@ -78,6 +80,7 @@ const ACTION_ENUMS = {
 
 const REQUIRED_FIELDS = {
   cortex_consolidate: ['action'],
+  cortex_cost: ['action'],
   cortex_playbook: ['action'],
   cortex_tick: ['action'],
   cortex_digest: ['action'],
@@ -110,7 +113,7 @@ const REQUIRED_FIELDS = {
   cortex_health: [],
 };
 
-const CONCURRENCY_SAFE = new Set(['cortex_search', 'cortex_as_of', 'cortex_get', 'cortex_timeline', 'cortex_self', 'cortex_health', 'cortex_window', 'cortex_audit', 'cortex_skill']);
+const CONCURRENCY_SAFE = new Set(['cortex_search', 'cortex_as_of', 'cortex_get', 'cortex_timeline', 'cortex_self', 'cortex_health', 'cortex_window', 'cortex_audit', 'cortex_skill', 'cortex_cost']);
 
 const FEEDBACK_SIGNALS = ['used', 'helpful', 'ignored', 'incorrect', 'corrected', 'again', 'good', 'easy', 'hard'];
 
@@ -165,12 +168,12 @@ function idOf(text, prefix) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('tool registry exposes exactly the 31 documented tools', () => {
+test('tool registry exposes exactly the 32 documented tools', () => {
   const harness = makeHarness();
   try {
     const names = Object.keys(harness.tools).sort();
     assert.deepEqual(names, TOOL_NAMES.slice().sort());
-    assert.equal(names.length, 31);
+    assert.equal(names.length, 32);
     assert.equal(new Set(names).size, names.length);
     for (const name of names) {
       assert.equal(harness.tools[name].name, name);

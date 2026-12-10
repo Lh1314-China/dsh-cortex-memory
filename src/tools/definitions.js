@@ -118,6 +118,7 @@ function formatSelf(snapshot) {
 function formatHealth(report) {
   const lines = [`健康分：${report.score}/100`, `事件 ${report.counts.events} · 痕迹 ${report.counts.traces.total}（active ${report.counts.traces.active}）· 事实 ${report.counts.facts.active} · 技能 ${report.counts.skills}`];
   if (report.inhibition?.enabled) lines.push(`抑制：${report.inhibition.count} 条 · 均值 ${report.inhibition.average}`);
+  if (report.cost) lines.push(`成本台账：${report.cost.enabled ? '开' : '关'} · 今日 ${report.cost.todayRows} 次 · 共 ${report.cost.rows} 行 · 写库失败 ${report.cost.writeFailures} 次`);
   if (report.capture?.total) lines.push(`捕获：${report.capture.total} 轮 · 剥掉 ${report.capture.stripped} · 截断 ${report.capture.truncated}`);
   if (report.capture?.days?.length) lines.push(`按天：${report.capture.days.slice(0, 3).map((day) => `${day.day} ${day.total}轮/剥${day.stripped}`).join(' · ')}`);
   if (report.vectors) lines.push(`向量：${Math.round(report.vectors.coverage * 100)}%（${report.vectors.embedded}/${report.counts.traces.active}）`);
@@ -163,6 +164,54 @@ function formatHealth(report) {
     for (const issue of report.issues) lines.push(`- [${issue.severity}] ${issue.message}`);
   } else {
     lines.push('没有发现问题。');
+  }
+  return lines.join('\n');
+}
+
+function fmtTokens(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.trunc(n));
+}
+
+function formatCostStatus(report) {
+  const lines = [`LLM 成本 · ${String(report.at).slice(0, 19)} · ${report.enabled ? '记账开' : '记账关'}`];
+  const row = (label, bucket) => `${label}：${bucket.calls} 次（失败 ${bucket.failed}）· 输入 ${fmtTokens(bucket.inputTokens)} / 输出 ${fmtTokens(bucket.outputTokens)} · 合计 ${fmtTokens(bucket.totalTokens)}${bucket.estimatedCalls ? ` · 估算 ${fmtTokens(bucket.estimatedTokens)}（${bucket.estimatedCalls} 次无 usage）` : ''}`;
+  lines.push(row('今天', report.today));
+  lines.push(row('本周', report.week));
+  if (report.estimatePerMillion > 0) lines.push(`估价：${report.week.estimatedCost ?? 0}（每百万 token ${report.estimatePerMillion}）`);
+  if (report.byPurpose.length) {
+    lines.push('按 purpose（本周）：');
+    for (const item of report.byPurpose.slice(0, 12)) lines.push(`- ${item.purpose}：${item.calls} 次 · ${fmtTokens(item.totalTokens)}${item.failed ? ` · 失败 ${item.failed}` : ''}${item.estimatedTokens ? ` · 估算 ${fmtTokens(item.estimatedTokens)}` : ''}`);
+  }
+  lines.push(`失败：今天 ${report.failures.today} · 本周 ${report.failures.week}`);
+  if (report.recent.length) {
+    lines.push('最近 10 次：');
+    for (const item of report.recent) {
+      const tokens = item.totalTokens != null ? `${item.inputTokens ?? 0}/${item.outputTokens ?? 0}` : `估算 ${item.estimatedTokens ?? 0}`;
+      lines.push(`- ${String(item.at).slice(0, 19)} · ${item.purpose} · ${item.model ?? '?'} · ${tokens} · ${item.ok ? 'ok' : `失败 ${item.errorCode ?? ''}`}${item.source === 'estimated' ? ' · estimated' : ''}`);
+    }
+  }
+  if (report.prune) lines.push(`清理：retainDays=${report.prune.retainDays}，触发=${report.prune.trigger}`);
+  return lines.join('\n');
+}
+
+function formatCostReport(report) {
+  const lines = [`LLM 成本报告 · 近 ${report.days} 天 · ${report.from.slice(0, 10)} → ${report.to.slice(0, 10)}`];
+  lines.push(`合计：${report.totals.calls} 次（失败 ${report.totals.failed}）· 输入 ${fmtTokens(report.totals.inputTokens)} / 输出 ${fmtTokens(report.totals.outputTokens)} · 合计 ${fmtTokens(report.totals.totalTokens)}${report.totals.estimatedCalls ? ` · 估算 ${fmtTokens(report.totals.estimatedTokens)}` : ''}`);
+  if (report.estimatePerMillion > 0) lines.push(`估价：${report.totals.estimatedCost ?? 0}`);
+  const active = report.rows.filter((row) => row.calls > 0);
+  if (active.length) {
+    lines.push('按天 × purpose：');
+    for (const item of active) lines.push(`- ${item.day} ${item.purpose}：${item.calls} 次 · ${fmtTokens(item.totalTokens)}${item.failed ? ` · 失败 ${item.failed}` : ''}`);
+  } else {
+    lines.push('（这段时间没有调用记录）');
+  }
+  if (report.byPurpose.length) {
+    lines.push('按 purpose 合计：');
+    for (const item of report.byPurpose) lines.push(`- ${item.purpose}：${item.calls} 次 · ${fmtTokens(item.totalTokens)}${item.failed ? ` · 失败 ${item.failed}` : ''}`);
   }
   return lines.join('\n');
 }
@@ -1307,6 +1356,30 @@ export function createToolDefinitions(service) {
         return { text: formatHealth(service.health()) };
       },
       presentCall: () => ({ card: 'generic', title: '记忆体检', kind: 'other' }),
+    },
+    {
+      name: 'cortex_cost',
+      description: 'Read-only LLM token ledger. action=status: today/week tokens, per-purpose split, failure counts and the last 10 calls. action=report&days=30: per-day × purpose aggregation. Never writes or deletes; estimated tokens are labelled separately from host-reported usage.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['status', 'report'] },
+          days: { type: 'number', description: 'report 聚合天数（默认 30，范围 1..365）' },
+        },
+      },
+      output: TEXT_OUTPUT,
+      isConcurrencySafe: () => true,
+      async execute(args = {}) {
+        try {
+          if (args.action === 'report') return { text: formatCostReport(service.cost.report({ days: args.days })) };
+          return { text: formatCostStatus(service.cost.status()) };
+        } catch (error) {
+          return { text: `成本台账读取失败：${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
+      presentCall: () => ({ card: 'generic', title: '成本台账', kind: 'other' }),
     },
     {
       name: 'cortex_window',

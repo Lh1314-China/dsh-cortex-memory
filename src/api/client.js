@@ -458,6 +458,13 @@ export function createApiClient({
     qa: ({ question } = {}) => post('/qa', defined(assertObject({ question }, 'qa options'), ['question'])),
 
     /** GET /digest?date=YYYY-MM-DD -> daily digest. */
+    /**
+     * GET /cost?action=status|report&days=... -> token ledger.
+     * Omit action: days present selects report, otherwise status (same shapes
+     * as the cortex_cost tool).
+     */
+    cost: ({ action, days } = {}) => get('/cost', defined({ action, days }, ['action', 'days'])),
+
     digest: ({ date } = {}) => get('/digest', { date }),
   };
 }

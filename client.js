@@ -62,6 +62,19 @@ window.__ModuleLoader__.load({
         tabEmotion: '情绪',
         tabLife: '生活',
         tabGraph: '图',
+        tabCost: '成本',
+        costTotal: '这段时间的 tokens',
+        costDays7: '近 7 天',
+        costDays30: '近 30 天',
+        costCalls: '调用',
+        costFailed: '失败',
+        costEstimated: '估算',
+        costByDay: '按天 tokens',
+        costByPurpose: '按 purpose 占比',
+        costNoData: '还没有记账数据',
+        costPrice: '估价',
+        costPriceHint: '每百万 token 估价，仅在配置 > 0 时显示',
+        costHost: '宿主真值',
         tabSettings: '设置',
         playbookHint: '候选准则不会注入；人工确认后才进入每轮上下文。',
         playbookCandidates: '候选准则',
@@ -328,6 +341,19 @@ window.__ModuleLoader__.load({
         tabEmotion: 'Emotion',
         tabLife: 'Life',
         tabGraph: 'Graph',
+        tabCost: 'Cost',
+        costTotal: 'Tokens in range',
+        costDays7: 'Last 7 days',
+        costDays30: 'Last 30 days',
+        costCalls: 'Calls',
+        costFailed: 'Failed',
+        costEstimated: 'Estimated',
+        costByDay: 'Tokens by day',
+        costByPurpose: 'Share by purpose',
+        costNoData: 'No ledger rows yet',
+        costPrice: 'Estimate',
+        costPriceHint: 'price per million tokens; shown only when configured > 0',
+        costHost: 'Host usage',
         tabSettings: 'Settings',
         playbookHint: 'Candidates are not injected; approve one before it enters the per-turn context.',
         playbookCandidates: 'Candidate rules',
@@ -732,6 +758,14 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
 .cortex-metrics-table td:last-child,.cortex-metrics-table th:last-child{text-align:right}
 .cortex-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .cortex-detail-loading{padding:16px 0}
+.cortex-cost-bars{display:flex;align-items:flex-end;gap:4px;height:96px;margin:8px 0 4px;overflow-x:auto;padding-bottom:2px}
+.cortex-cost-col{flex:1 0 12px;min-width:10px;display:flex;flex-direction:column;align-items:center;gap:3px;justify-content:flex-end}
+.cortex-cost-bar{width:100%;max-width:28px;background:var(--dsw-alias-brand-primary,#2f6fed);border-radius:4px 4px 2px 2px;min-height:2px}
+.cortex-cost-bar.est{background:var(--dsw-alias-state-warning-primary,#b45309);opacity:.65}
+.cortex-cost-day{font-size:9px;color:var(--dsw-alias-label-secondary,#6b7280);white-space:nowrap}
+.cortex-cost-legend{display:flex;gap:10px;flex-wrap:wrap;font-size:10px;color:var(--dsw-alias-label-secondary,#6b7280);margin-top:2px}
+.cortex-cost-swatch{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:3px;background:var(--dsw-alias-brand-primary,#2f6fed)}
+.cortex-cost-swatch.est{background:var(--dsw-alias-state-warning-primary,#b45309);opacity:.65}
 @media (max-width:640px){
   .cortex-root{padding:14px 12px 24px}
   .cortex-drawer{width:100%}
@@ -2726,6 +2760,68 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
       ]);
     }
 
+    function CostTab({ t }) {
+      const [days, setDays] = useState(7);
+      const { data, error, busy, reload } = useEndpoint(`/cost?action=report&days=${days}`);
+      const buckets = Array.isArray(data?.byDay) ? data.byDay : [];
+      const purposes = Array.isArray(data?.byPurpose) ? data.byPurpose : [];
+      const tokensOf = (item) => Number(item?.totalTokens ?? 0) + Number(item?.estimatedTokens ?? 0);
+      const fmt = (value) => {
+        const n = Number(value);
+        if (!Number.isFinite(n) || n <= 0) return '0';
+        if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+        if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+        return String(Math.trunc(n));
+      };
+      const max = Math.max(1, ...buckets.map(tokensOf));
+      const purposeMax = Math.max(1, ...purposes.map(tokensOf));
+      const total = data?.totals ? tokensOf(data.totals) : 0;
+      return h('div', {}, [
+        h('div', { key: 'line', className: 'cortex-line' }, [
+          h('button', { key: '7', type: 'button', className: `cortex-btn${days === 7 ? ' primary' : ''}`, onClick: () => setDays(7) }, t('costDays7')),
+          h('button', { key: '30', type: 'button', className: `cortex-btn${days === 30 ? ' primary' : ''}`, onClick: () => setDays(30) }, t('costDays30')),
+          h('button', { key: 'r', type: 'button', className: 'cortex-btn', onClick: reload }, t('refresh')),
+        ]),
+        error ? h(ErrorBlock, { key: 'err', message: error, prefix: t('requestFailed'), onRetry: reload, retryLabel: t('retry') }) : null,
+        busy ? h(LoadingBlock, { key: 'loading', label: t('loading') }) : null,
+        data ? h('div', {}, [
+          h('div', { key: 'sum', className: 'cortex-card' }, [
+            h('h4', {}, t('costTotal')),
+            h('div', { className: 'cortex-big' }, `${fmt(total)} tokens`),
+            h('div', { className: 'cortex-meta' }, `${t('costCalls')} ${data.totals.calls} · ${t('costFailed')} ${data.totals.failed} · ${t('costEstimated')} ${fmt(data.totals.estimatedTokens)}`),
+            data.estimatedCost != null ? h('div', { className: 'cortex-meta' }, `${t('costPrice')} ${data.estimatedCost} · ${t('costPriceHint')}（${data.estimatePerMillion}）`) : null,
+          ]),
+          h('div', { key: 'day', className: 'cortex-card', style: { marginTop: 10 } }, [
+            h('h4', {}, t('costByDay')),
+            buckets.length
+              ? h('div', { className: 'cortex-cost-bars' }, buckets.map((item) => h('div', {
+                key: item.day,
+                className: 'cortex-cost-col',
+                title: `${item.day}: ${fmt(tokensOf(item))} tokens · ${item.calls} calls · ${item.failed} failed`,
+              }, [
+                h('div', { className: `cortex-cost-bar${Number(item.estimatedTokens) > Number(item.totalTokens) ? ' est' : ''}`, style: { height: `${Math.max(2, Math.round((tokensOf(item) / max) * 72))}px` } }),
+                h('span', { className: 'cortex-cost-day' }, String(item.day).slice(5)),
+              ])))
+              : h('div', { className: 'cortex-meta' }, t('costNoData')),
+            h('div', { className: 'cortex-cost-legend' }, [
+              h('span', { key: 'host' }, [h('span', { key: 's', className: 'cortex-cost-swatch' }), t('costHost')]),
+              h('span', { key: 'est' }, [h('span', { key: 's', className: 'cortex-cost-swatch est' }), t('costEstimated')]),
+            ]),
+          ]),
+          h('div', { key: 'purpose', className: 'cortex-card', style: { marginTop: 10 } }, [
+            h('h4', {}, t('costByPurpose')),
+            purposes.length
+              ? purposes.map((item) => h('div', { key: item.purpose, className: 'cortex-row' }, [
+                h('span', { style: { flex: '0 0 110px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: item.purpose }, item.purpose),
+                h('div', { className: 'cortex-bar', style: { flex: 1 } }, [h('span', { style: { width: `${Math.max(1, Math.round((tokensOf(item) / purposeMax) * 100))}%` } })]),
+                h('span', { className: 'cortex-meta' }, `${fmt(tokensOf(item))} · ${item.calls}${item.failed ? ` · ✗${item.failed}` : ''}`),
+              ]))
+              : h('div', { className: 'cortex-meta' }, t('costNoData')),
+          ]),
+        ]) : null,
+      ]);
+    }
+
     function Panel({ ctx }) {
       const t = useDict(ctx);
       const [tab, setTab] = useState('self');
@@ -2778,13 +2874,14 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
         ['retention', t('tabRetention')],
         ['memory', t('tabMemoryEdit')],
         ['health', t('tabHealth')],
+        ['cost', t('tabCost')],
         ['evolution', t('tabEvolution')],
         ['settings', t('tabSettings')],
       ];
 
       // 2026-12-05 助手：第一眼只给「常看的五个」，其余收进「更多」。
       // 一个标签都没删 —— 只是默认不铺满一屏（原来 14 个并排，9 个是排障用的）。
-      const PRIMARY_TABS = new Set(['self', 'search', 'timeline', 'life', 'emotion']);
+      const PRIMARY_TABS = new Set(['self', 'search', 'timeline', 'life', 'emotion', 'cost']);
       const visibleTabs = showAllTabs ? tabs : tabs.filter(([id]) => PRIMARY_TABS.has(id));
 
       const moveTab = (event, index) => {
@@ -2830,6 +2927,8 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
         content = h(PlaybookTab, { t });
       } else if (tab === 'health') {
         content = h(HealthTab, { t, onRefresh: loadSelf });
+      } else if (tab === 'cost') {
+        content = h(CostTab, { t });
       } else if (tab === 'evolution') {
         content = h(EvolutionTab, { t });
       } else if (tab === 'settings') {

@@ -56,6 +56,14 @@ export const DEFAULT_CONFIG = Object.freeze({
   vectorAnnTimeoutMs: 800,
   llmEnabled: false,
   asyncJobs: true,
+  // 2026-12-10 T2：LLM 成本台账。默认开；enabled=false 时调用点直接跳过（零 INSERT）。
+  // retainDays 只在「每天首次记账」时滚动清理，不在每次写入时扫表。
+  // estimatePerMillion=0 表示只记 tokens、不折算金额（价格会变，不做硬编码）。
+  cost: Object.freeze({
+    enabled: true,
+    retainDays: 365,
+    estimatePerMillion: 0,
+  }),
   dsr: Object.freeze({
     decay: -0.5,
     requestRetention: 0.9,
@@ -132,6 +140,7 @@ export function normalizeConfig(raw = {}) {
   const personaInput = input.persona && typeof input.persona === 'object' ? input.persona : {};
   const evolutionInput = input.evolution && typeof input.evolution === 'object' ? input.evolution : {};
   const selfWriteInput = input.selfWrite && typeof input.selfWrite === 'object' ? input.selfWrite : {};
+  const costInput = input.cost && typeof input.cost === 'object' ? input.cost : {};
   const scope = typeof input.scope === 'string' && input.scope.trim() ? input.scope.trim() : DEFAULT_CONFIG.scope;
 
   return Object.freeze({
@@ -221,6 +230,11 @@ export function normalizeConfig(raw = {}) {
     vectorEnabled: input.vectorEnabled === true,
     llmEnabled: input.llmEnabled === true,
     asyncJobs: input.asyncJobs !== false,
+    cost: Object.freeze({
+      enabled: costInput.enabled !== false,
+      retainDays: numeric(costInput.retainDays, DEFAULT_CONFIG.cost.retainDays, 1, 3650),
+      estimatePerMillion: numeric(costInput.estimatePerMillion, DEFAULT_CONFIG.cost.estimatePerMillion, 0, 1e9),
+    }),
     dsr: Object.freeze({
       decay: numeric(dsrInput.decay, DEFAULT_CONFIG.dsr.decay, -1, -0.1),
       requestRetention: numeric(dsrInput.requestRetention, DEFAULT_CONFIG.dsr.requestRetention, 0.5, 0.99),

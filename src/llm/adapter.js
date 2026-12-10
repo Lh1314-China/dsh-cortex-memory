@@ -3,7 +3,28 @@
  * everything is fail-open: if the service is missing or the stream errors, the
  * caller falls back to deterministic extraction/reflection.
  */
-export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, agents = null, logger = null, persona = null } = {}) {
+import { estimateTokens } from '../memory/tokenizer.js';
+import { addUsage } from '../store/repositories/cost.js';
+
+function errorCodeOf(error) {
+  if (!error) return 'unknown';
+  const status = error.status ?? error.statusCode ?? error.response?.status;
+  const n = Number(status);
+  if (Number.isFinite(n) && n > 0) return `HTTP_${Math.trunc(n)}`;
+  const name = typeof error.name === 'string' ? error.name.trim() : '';
+  return name || 'Error';
+}
+
+function finishErrorCode(finish) {
+  const status = finish?.status ?? finish?.error?.status;
+  const n = Number(status);
+  if (Number.isFinite(n) && n > 0) return `HTTP_${Math.trunc(n)}`;
+  const code = finish?.code ?? finish?.error?.code ?? finish?.error?.name;
+  if (typeof code === 'string' && code.trim()) return code.trim().slice(0, 120);
+  return 'finish-error';
+}
+
+export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, agents = null, logger = null, persona = null, cost = null } = {}) {
   const selfName = typeof persona?.selfName === 'string' && persona.selfName.trim() ? persona.selfName.trim() : '助手';
   const userAddress = typeof persona?.userAddress === 'string' && persona.userAddress.trim() ? persona.userAddress.trim() : '你';
   const personaDescription = typeof persona?.description === 'string' && persona.description.trim()
@@ -49,6 +70,15 @@ export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, 
     return null;
   };
 
+  // Cost ledger is attached by the cortex service after creation (the adapter is
+  // built before the DB exists). `enabled` is checked below so a disabled ledger
+  // costs one boolean test per call and issues no INSERT at all.
+  let costRecorder = cost && typeof cost.record === 'function' ? cost : null;
+  const attachCost = (recorder) => {
+    costRecorder = recorder && typeof recorder.record === 'function' ? recorder : null;
+    return costRecorder;
+  };
+
   async function complete({ system = '', prompt = '', maxTokens = 400, temperature = 0.7, purpose = 'cortex', onReason = null } = {}) {
     lastFailure = null;
     const fail = (reason) => failure(reason, onReason);
@@ -75,26 +105,55 @@ export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, 
     };
     let text = '';
     let finish = null;
+    let usage = null;
+    const costing = costRecorder && costRecorder.enabled !== false ? costRecorder : null;
+    const startedAt = Date.now();
+    const record = (ok, errorCode = null) => {
+      if (!costing) return;
+      try {
+        costing.record({
+          at: Date.now(),
+          purpose: String(purpose ?? '').trim() || 'unknown',
+          provider: sel.provider,
+          model: sel.model,
+          usage,
+          // Only meaningful when the host omitted usage; the repository keeps
+          // truth and estimate in separate columns and labels the row's source.
+          estimatedTokens: usage ? null : estimateTokens(`${system}\n${prompt}`) + estimateTokens(text),
+          latencyMs: Date.now() - startedAt,
+          ok,
+          errorCode,
+        });
+      } catch {
+        // A broken ledger must never reach the caller; the repo counts failures.
+      }
+    };
     try {
       for await (const chunk of service.stream(options)) {
         if (chunk?.type === 'text-delta' && chunk.text) text += chunk.text;
+        if (costing && chunk?.type === 'usage') usage = addUsage(usage, chunk.usage);
         if (chunk?.type === 'finish') {
           finish = chunk.reason ?? null;
+          if (costing && chunk?.usage) usage = addUsage(usage, chunk.usage);
           if (finish?.kind === 'error') {
             logger?.warn?.(`cortex llm finish error: ${JSON.stringify(finish).slice(0, 1000)}`);
+            record(false, finishErrorCode(finish));
             return fail('finish-error');
           }
         }
       }
     } catch (error) {
       logger?.warn?.(`cortex llm failed: ${error instanceof Error ? error.message : String(error)}`);
+      record(false, errorCodeOf(error));
       return fail('exception');
     }
     if (!text.trim()) {
       logger?.warn?.(`cortex llm empty finish: ${JSON.stringify(finish).slice(0, 500)}`);
       const kind = finish?.kind ?? finish?.type ?? 'no-finish';
+      record(false, `empty-text:${kind}`);
       return fail(`empty-text:${kind}`);
     }
+    record(true);
     return text.trim();
   }
 
@@ -180,5 +239,5 @@ export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, 
     });
   }
 
-  return { available, complete, dream, diary, feeling, reviewEdge, summarize, selection, lastFailure: () => lastFailure };
+  return { available, complete, dream, diary, feeling, reviewEdge, summarize, selection, attachCost, lastFailure: () => lastFailure };
 }

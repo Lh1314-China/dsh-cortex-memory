@@ -90,6 +90,11 @@ export const Config = Schema ? Schema.object({
   embeddingDim: Schema.natural().default(1536).description('远程 embedder 维度'),
   embeddingApiKey: Schema.string().default('').description('远程 embedder key（可选）'),
   embeddingTimeoutMs: Schema.natural().default(15000).description('远程 embedder 超时毫秒'),
+  cost: Schema.object({
+    enabled: Schema.boolean().default(true).description('记录 LLM 调用成本台账；关闭即调用点直接跳过（零 INSERT）'),
+    retainDays: Schema.natural().default(365).description('滚动清理天数（每天首次记账时清一次）'),
+    estimatePerMillion: Schema.number().default(0).description('每百万 token 估价；0 = 只记 tokens，不折算金额'),
+  }).description('LLM 成本看板'),
   features: Schema.object({
     recall: Schema.boolean().default(true),
     capture: Schema.boolean().default(true),

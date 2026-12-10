@@ -544,3 +544,26 @@ CREATE TABLE IF NOT EXISTS summon_volumes (
 
 CREATE INDEX IF NOT EXISTS summon_volumes_scope_side ON summon_volumes(scope_id, side, status);
 CREATE INDEX IF NOT EXISTS summon_volumes_period ON summon_volumes(period_start, period_end);
+
+-- 2026-12-10 T2：LLM 调用成本台账。只追加，不参与记忆检索。
+-- source='host'      tokens 来自宿主 stream 的 usage chunk，是真值。
+-- source='estimated' 宿主没给 usage：input/output/total_tokens 一律 NULL，
+--                    字符数估算只写在 estimated_tokens，绝不冒充真值。
+-- at 是 epoch 毫秒（面板按本地日聚合）。
+CREATE TABLE IF NOT EXISTS llm_cost (
+  id INTEGER PRIMARY KEY,
+  at INTEGER NOT NULL,
+  purpose TEXT NOT NULL,
+  provider TEXT,
+  model TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  total_tokens INTEGER,
+  estimated_tokens INTEGER,
+  latency_ms INTEGER,
+  ok INTEGER NOT NULL DEFAULT 1,
+  error_code TEXT,
+  source TEXT NOT NULL DEFAULT 'host'
+);
+CREATE INDEX IF NOT EXISTS idx_llm_cost_at ON llm_cost(at);
+CREATE INDEX IF NOT EXISTS idx_llm_cost_purpose_at ON llm_cost(purpose, at);

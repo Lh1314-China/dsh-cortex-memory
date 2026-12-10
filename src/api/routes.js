@@ -135,7 +135,12 @@ export function createApiHandler({ cortex, logger = null, getExtractor = null } 
         if (route === '/report') return sendJson(response, 200, { ok: true, data: cortex.report(scopeOf(request, url)) });
         if (route === '/metrics') return sendJson(response, 200, { ok: true, data: cortex.metrics() });
         if (route === '/retention') return sendJson(response, 200, { ok: true, data: cortex.retention.plan({ scopeId: scopeOf(request, url) }) });
-        if (route === '/digest') return sendJson(response, 200, { ok: true, data: cortex.digest.daily({ date: url.searchParams.get('date') ?? undefined }) });        if (route === '/audit') return sendJson(response, 200, { ok: true, data: cortex.repos.audit.list({ limit: toInt(url.searchParams.get('limit'), 50, 1, 200) }) });
+        if (route === '/digest') return sendJson(response, 200, { ok: true, data: cortex.digest.daily({ date: url.searchParams.get('date') ?? undefined }) });        if (route === '/cost') {
+          const action = url.searchParams.get('action') ?? (url.searchParams.get('days') ? 'report' : 'status');
+          if (action === 'report') return sendJson(response, 200, { ok: true, data: cortex.cost.report({ days: toInt(url.searchParams.get('days'), 30, 1, 365) }) });
+          return sendJson(response, 200, { ok: true, data: cortex.cost.status() });
+        }
+        if (route === '/audit') return sendJson(response, 200, { ok: true, data: cortex.repos.audit.list({ limit: toInt(url.searchParams.get('limit'), 50, 1, 200) }) });
         if (route === '/graph') return sendJson(response, 200, { ok: true, data: cortex.graphSummary({ scopeId: scopeOf(request, url) }) });
         if (route === '/graph/edges') return sendJson(response, 200, { ok: true, data: cortex.graphData({ scopeId: scopeOf(request, url) }) });
         if (route === '/graph/candidates') return sendJson(response, 200, { ok: true, data: cortex.graphCandidates({ scopeId: scopeOf(request, url), limit: toInt(url.searchParams.get('limit'), 200, 1, 2000) }) });

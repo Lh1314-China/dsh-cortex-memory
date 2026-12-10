@@ -10,6 +10,7 @@ import { createSummaryRepository } from '../store/repositories/summaries.js';
 import { createJobRepository } from '../store/repositories/jobs.js';
 import { createSkillRepository } from '../store/repositories/skills.js';
 import { createPlaybookRepository } from '../store/repositories/playbook.js';
+import { createCostRepository } from '../store/repositories/cost.js';
 import { selectTiers, renderTiers, DEFAULT_TIER_BUDGETS, scaleTierBudgets } from '../prompt/tiers.js';
 import { readOverrides, writeOverride, rollbackOverride, effectiveFeatures } from '../core/feature-overrides.js';
 import { effectiveModelConfig, saveModelConfig, redactedModelConfig } from '../core/model-config.js';
@@ -104,6 +105,10 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
   const playbookRepo = createPlaybookRepository(db);
   const audit = createAuditRepository(db);
   const summons = createSummonRepository(db);
+  // 2026-12-10 T2：LLM 成本台账。旁路记录，写库失败不影响主调用。
+  // adapter 在 index.js 里先于 cortex 创建，所以这里再 attach 一次。
+  const cost = createCostRepository({ db, config, logger });
+  try { llmAdapter?.attachCost?.(cost); } catch { /* adapter stays cost-free */ }
   const selfStore = createSelfStore(db);
   // 工程模式：运行时开关，默认取配置；重启回到配置值（临时锁定的语义）。
   let designMode = config.selfDesign?.mode === true;
@@ -219,7 +224,7 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
   const skills = createSkillEngine({ skills: skillsRepo, traces });
   const health = createHealthEngine({
     db, events, traces, facts, entities, summaries, feedback, skills: skillsRepo, jobs,
-    identityStore, selfStore, config,
+    identityStore, selfStore, config, cost,
     // Falls back to the in-memory last pass when maintain() changed nothing and
     // therefore wrote no audit row.
     maintainLast: () => lastMaintain,
@@ -1857,6 +1862,7 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     development,
     narrative,
     vector,
+    cost,
     vectorMaintain,
     maintain,
     inhibition: { list: inhibitionList, clear: inhibitionClear },
