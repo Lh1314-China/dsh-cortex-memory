@@ -1,12 +1,12 @@
 {
-  "name": "dsh-cortex-memory",
+  "name": "dsh-cortex",
   "version": "0.5.4",
-  "description": "本地优先的分层记忆引擎：情景/语义/程序记忆、时序事实、DSR 遗忘、混合召回、自我状态、反思、守护与受控进化。",
+  "description": "Local-first agent memory for DeepSeek Harness: six layers with temporal facts, DSR forgetting and retrieval suppression, self-state, and a single-file SQLite store with no native dependency. 本地优先的六层 agent 记忆引擎：时序事实、DSR 遗忘与检索抑制、自我状态，SQLite 单文件，零原生依赖。",
   "type": "module",
   "main": "./index.js",
   "icon": "./icon.svg",
   "bin": {
-    "dsh-cortex-memory": "./bin/cortex.mjs"
+    "dsh-cortex": "./bin/cortex.mjs"
   },
   "exports": {
     ".": "./index.js",
@@ -29,6 +29,7 @@
     "README.md",
     "examples",
     "LICENSE",
+    "test",
     "CHANGELOG.md",
     "docs"
   ],
@@ -59,17 +60,19 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
-    "memory",
     "agent-memory",
     "long-term-memory",
-    "cortex-memory",
-    "local-first",
-    "temporal-graph",
+    "temporal-memory",
+    "temporal-facts",
+    "episodic-memory",
+    "semantic-memory",
+    "procedural-memory",
+    "forgetting",
     "spaced-repetition",
-    "self-evolving",
+    "retrieval",
     "sqlite",
-    "dsr",
-    "ai-memory",
+    "local-first",
+    "self-evolving",
     "llm-memory",
     "memory-engine"
   ],
@@ -90,6 +93,8 @@
     "test:unit": "node --test test/unit/*.test.js",
     "bench": "node bench/run.js",
     "check": "node --check index.js && node --check client.js",
-    "test": "node --test test/unit/*.test.js test/integration/*.test.js"
-  }
+    "test": "node --test test/unit/*.test.js test/integration/*.test.js",
+    "prepublishOnly": "node scripts/guard-publish.mjs"
+  },
+  "private": true
 }
