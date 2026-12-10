@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cutTitle } from '../memory/title.js';
 
 /**
  * Recompute `coverage` for episode summaries that were written before the
@@ -55,7 +56,7 @@ export function recomputeEpisodeCoverage({ db, scopeId = 'global', limit = 200 }
       sources: sources.length,
       window: window.length,
       digest,
-      title: String(row.content ?? '').slice(0, 40),
+      title: cutTitle(row.content, 40),
     });
   }
   return { candidates: rows.length, updates };

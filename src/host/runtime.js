@@ -7,6 +7,7 @@
  */
 
 import { selectTiers, renderTiers } from '../prompt/tiers.js';
+import { cutTitle } from '../memory/title.js';
 
 export function contentText(content) {
   if (typeof content === 'string') return content;
@@ -68,7 +69,10 @@ export function deriveHostTitle(user, turn = null, selfName = null) {
     .split('\n')
     .map((line) => line.replace(strip, '').trim())
     .find(Boolean) ?? '';
-  const title = first.replace(/\s+/g, ' ').slice(0, 40).trim();
+  // 2026-12-09 P3：标题自己也挡一道注入句，安全不再全押在 stripInjected 的黑名单上。
+  if (!first || INJECTED_LINE.test(first)) return turn ? `会话 ${turn}` : null;
+  // 2026-12-09 P3：按字形/词边界切，不再 slice(0,40) 切出 "Minec" 或半个 emoji。
+  const title = cutTitle(first, 40);
   if (title) return title;
   return turn ? `会话 ${turn}` : null;
 }

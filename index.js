@@ -178,7 +178,9 @@ export async function apply(ctx, config = {}) {
     } catch {
       /* logging must not break the profile */
     }
-    return;
+    // 2026-12-10 audit fix N-1b: fail loudly. Returning here let the host believe
+    // the plugin had loaded while cortex ran with zero tools and zero prompt section.
+    throw error;
   }
 
   ctx.effect(() => {
@@ -224,6 +226,10 @@ export async function apply(ctx, config = {}) {
           // 做只读（engine.js:103 只调 list/listSince，且有 ?? null 兜底）。
           // 收窄留到安全体系那一轮再做，现在只把注释改成实话。
           onTick: cortex.onTick,
+          // 2026-12-09 助手：scheduler.js:501 无条件调 cortex.emitTick(report)，
+          // 但门面此前只暴露 onTick、没暴露 emitTick —— 于是 if (cortex.emitTick) 恒为假，
+          // companion 注册的 listener 永不触发，心跳静默死（agency 停了 3.86 天）。
+          emitTick: cortex.emitTick,
           llm: cortex.llm,
           config: cortex.config,
           // 2026-12-05 助手：伴生插件的结构化通道。
@@ -254,9 +260,13 @@ export async function apply(ctx, config = {}) {
         if (typeof disposeService === 'function') disposers.push(disposeService);
       }
     } catch (error) {
+      // 2026-12-10 audit fix D-1: stop the scheduler and close the DB before rethrowing,
+      // so a failed assembly cannot leave a ghost heartbeat + an open SQLite handle.
+      try { scheduler?.stop(); } catch { /* keep original */ }
       for (const dispose of disposers.reverse()) {
         try { dispose?.(); } catch { /* keep original */ }
       }
+      try { cortex.close(); } catch { /* keep original */ }
       throw error;
     }
     return () => {

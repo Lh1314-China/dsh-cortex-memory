@@ -138,7 +138,8 @@ export function createWorkingStore(db) {
   }
 
   function purgeExpired({ scopeId = 'global', at = Date.now() } = {}) {
-    return db.prepare('DELETE FROM working_items WHERE scope_id = ? AND expires_at IS NOT NULL AND expires_at <= ?').run(scopeId, nowIso(at)).changes;
+    // 2026-12-10 audit fix D-6: pinned items must survive TTL purge.
+    return db.prepare('DELETE FROM working_items WHERE scope_id = ? AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?').run(scopeId, nowIso(at)).changes;
   }
 
   return { add, get, list, update, remove, purgeExpired };

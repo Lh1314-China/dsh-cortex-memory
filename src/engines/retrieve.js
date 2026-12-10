@@ -557,6 +557,9 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
       confidence: Number(item.confidence ?? 0),
       match: Number(item.match ?? 0),
       kind: item.trace?.kind ?? null,
+      // 2026-12-09 P1 补：tiers.js 的 isPerm 会读 protected；映射漏了它，
+      // 线上 `protected===1` 就永远是假（手搭 item 的测试才没抓到）。
+      protected: Number(item.trace?.protected ?? 0),
       retired: item.retired === true,
       why: item.sources.map((source) => `${source.name}#${source.rank}`).join(','),
       attachments: item.attachments ?? 0,

@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.5.3 — 2026-12-10
+
+失败路径收口。**请从 0.5.2 升级**：这一版把四个「静默死」的洞补上了，全部带可复现探针。
+
+### Fixed
+
+- **装配失败留幽灵心跳 + 泄漏 DB 句柄**：`scheduler.start()` 之后任何一步抛错，
+  catch 只回滚 disposers，不停调度器、不关库。现在失败路径与正常卸载同序：
+  `stop()` → 逆序 dispose → `close()`。探针：改前 `intervalsCleared:0` + 临时目录 `EPERM`，
+  改后 `intervalsCleared:1` + 目录可删。
+- **`migrate()` 失败泄漏句柄且插件静默不启动**：`createCortex` 已拿到 DB 句柄，
+  migrate 抛错（库比代码新 / 磁盘满 / FTS rebuild 失败）时没人关它；`apply` 的 catch
+  只打一行日志就 `return`，宿主以为加载成功而实际零工具零提示词。现在迁移失败先
+  `closeDatabase(db)` 再抛，`apply` 失败时向宿主 rethrow（插件标 failed，不再假装正常）。
+- **调度器一次抛错后永久 `busy`**：`runOnce` 的 `running` 闩没有 `finally`，
+  `memoryPolicy.current()` 之类在 try 外的表达式一抛错，闩永远停在 true，
+  此后每次 tick 都返回 `{skipped:'busy'}`——心跳从此静默。现在整段包 `try/finally`。
+- **置顶工作记忆会被 TTL 清理删掉**：`purgeExpired` 的 SQL 缺 `pinned = 0`，
+  置顶 + 带过期时间的条目会被 `life.sleep()`、手动 purge、维护任务三处清掉。
+  现在与 `service/cortex.js` 里 maintain 那条 DELETE 语义一致。
+
+### Notes
+
+- 无破坏性变更；`engines` 与配置键不变。
+- 四个修复均附带探针脚本（不进包），可对照复现。
+
+
+
+安全与正确性收口。**请从 0.5.1 升级**：0.5.1 是一次错误的构建（未经剥离的私有工作树），
+已弃用，请勿使用。
+
+### Fixed
+
+- **伴生插件心跳静默死**：门面缺 `emitTick`，`if (cortex.emitTick)` 恒假；agency 在 Cordis 门禁上
+  抛 `systemPrompt` 未声明，外层 catch 又漏掉已 armed 的 60s timer。现在门面补齐、失败自清时钟。
+- **反思继承最高重要度**：反思写入改为 `min(0.55, 0.4 + 0.2 × coverage)`，不再顶到永久层。
+- **永久层语义**：`protected=1` 优先；`importance>=0.8` 但 `kind==='reflection'` 不再算永久。
+- **反思碎片**：句子切分不再把 `0.4.161 / 3.86 天 / 12:23:25.751` 切在第一个点上。
+- **标题断词**：按字形切、词/标点边界收口、带省略号；「title 是正文前缀」时只渲染一次。
+- **目标过期**：`goals.due_at` 之前从未被执行（写了 +24h 却永远 active），现在按 due 归档（宽限 24h）。
+- **目标上限顺序**：一次性念头先淘汰，项目目标保留。
+- **注入标题**：三处闸门丢弃注入行派生的标题。
+
+### Changed
+
+- 默认 `goalDueGraceHours = 24`（可调）。
+
 ## 0.5.0 — 2026-12-06
 
 ### Added

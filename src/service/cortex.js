@@ -28,6 +28,7 @@ import { createRelationshipStore } from '../self/relationship.js';
 import { createTargetResolver } from '../self/alias.js';
 import { createMemoryPolicy } from '../self/memory-policy.js';
 import { createEncodeEngine, isInjectedNoise } from '../engines/encode.js';
+import { cutTitle } from '../memory/title.js';
 import { createRetrievalEngine } from '../engines/retrieve.js';
 import { createGrowthEngine } from '../engines/growth.js';
 import { createReflectEngine } from '../engines/reflect.js';
@@ -76,7 +77,14 @@ import { inspectLocalAttachment } from '../core/attachment-reader.js';
  */
 export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAdapter = null, webSearch = null } = {}) {
   const { db, config } = openDatabase(rawConfig);
-  migrate(db);
+  // 2026-12-10 audit fix N-1: if migration throws, the handle opened above leaks
+  // (file lock on Windows) and index.js would silently skip the plugin. Close it.
+  try {
+    migrate(db);
+  } catch (error) {
+    try { closeDatabase(db); } catch { /* keep original */ }
+    throw error;
+  }
 
   // 2026-11-27：外部证据文件（subbrain/evidence 管线写入 driver 失败等）。
   // 默认放在 dataRoot 下；可用 config.externalEvidenceFile 覆盖，设 null 关闭。
@@ -392,7 +400,8 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
       if (cleaned.length < 2) continue;
       if (isInjectedNoise(cleaned)) continue;
       if (/^\[?(?:truncated|…)\]?$/i.test(cleaned)) continue;
-      return cleaned.slice(0, 40);
+      // 2026-12-09 P3：按字形/词边界切，标题不再断在词中。
+      return cutTitle(cleaned, 40);
     }
     return null;
   }
@@ -400,9 +409,14 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
   function withReadableTitle(input = {}) {
     const text = String(input.text ?? input.content ?? '');
     const raw = typeof input.title === 'string' ? input.title.trim() : '';
-    if (raw && !AUTO_TITLE_RE.test(raw)) return input;
+    const injected = Boolean(raw) && isInjectedNoise(raw);
+    // 2026-12-09 P3：调用方给的标题也要过注入闸。以前只要传了 title 就直接入库，
+    // "Elapsed since the preceding…" 这种脏标题因此绕过了 encode 的 content 检查。
+    if (raw && !injected && !AUTO_TITLE_RE.test(raw)) return input;
     const derived = deriveTitle(text);
-    return derived ? { ...input, title: derived } : input;
+    if (derived) return { ...input, title: derived };
+    // 正文里也找不到可用标题时，宁可不写标题，也不把注入句落库。
+    return injected ? { ...input, title: null } : input;
   }
 
   /** Recall is a retrieval practice: record it so DSR recency is not frozen.
@@ -1576,14 +1590,31 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     // 没有 LLM 时每次调度都写一行 skipped —— 实测占 66% 的行数（1945/2903）、约 10 MB。
     // 只留最近 N 条 skipped；真实跑批（applied / rejected / degraded）一条不动。
     // 阈值可配：config.dreamRunsKeepSkipped（默认 200）。
+    // 2026-12-09 P4：先按 due_at 收掉过期的（作者本来就用 dueAt 表达「一天后失效」，
+    // agency 模板目标 +24h、沉思目标 +48h，cortex 之前一直没执行这个字段）。
+    // 宽限 24h：到点当天不立刻扫，第二天再归档，避免时钟漂移把刚建的目标当场收走。
+    // 只改 status（archived 可唤醒），不删行。
+    try {
+      const graceMs = Math.max(0, Number(config.goalDueGraceHours ?? 24)) * 3_600_000;
+      const cutoff = new Date(Date.parse(at) - graceMs).toISOString();
+      const expired = db.prepare(
+        "UPDATE goals SET status = 'archived', updated_at = ? WHERE scope_id = ? AND status = 'active' AND due_at IS NOT NULL AND due_at < ?",
+      ).run(at, scopeId, cutoff);
+      if (expired.changes) report.goalsExpired = expired.changes;
+    } catch (error) {
+      report.errors.push(`goals.expire: ${error instanceof Error ? error.message : String(error)}`);
+    }
     // 2026-12-05 夜：目标数量自动收敛。
-    // 沉思会持续造一次性目标（p=0.45），而 prompt 只取前 20 条 —— 多出来的等于不存在。
-    // 规则：priority 降序、同级取新；超出上限的归档最老的（不删，status=archived 可唤醒）。
-    // 实测这条规则正好保住 3 个 p=1 项目 + p=0.8 的 Cortex + 4 个驱力 + 最新 12 条一次性念头。
+    // 2026-12-09 P4：保留顺序改成「项目目标优先，一次性念头先淘汰」。
+    // 原来纯按 priority 排，p=0.45 的一瞬间念头恰好能卡在 20 条里永远不动；
+    // 现在把 description 是沉思/agency 投递、且 priority<=0.5 的排到最后，先被归档。
     try {
       const cap = Math.max(1, Number(config.goalActiveCap ?? 20));
       const rows = db.prepare(
-        "SELECT id FROM goals WHERE scope_id = ? AND status = 'active' ORDER BY COALESCE(priority, 0) DESC, created_at DESC",
+        `SELECT id FROM goals WHERE scope_id = ? AND status = 'active'
+         ORDER BY CASE WHEN COALESCE(description, '') IN ('from rumination', 'dsh-cortex-agency auto goal')
+                       AND COALESCE(priority, 0) <= 0.5 THEN 1 ELSE 0 END ASC,
+                  COALESCE(priority, 0) DESC, created_at DESC`,
       ).all(scopeId);
       if (rows.length > cap) {
         const upd = db.prepare("UPDATE goals SET status = 'archived', updated_at = ? WHERE id = ?");

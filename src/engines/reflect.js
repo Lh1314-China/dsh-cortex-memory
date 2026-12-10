@@ -1,12 +1,16 @@
 import { daysBetween, nowIso } from '../core/time.js';
 import { retrievability } from '../memory/dsr.js';
 import { jaccard, truncate } from '../memory/tokenizer.js';
+import { isInjectedNoise } from './encode.js';
 
 const DAY_MS = 86_400_000;
 
 function sentence(text, max = 160) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  const cut = value.search(/[。！？.!?]/);
+  // 2026-12-09 P2：ASCII 的「.」只有在后面是空白/结尾、且前面不是数字时才算句末。
+  // 旧规则把 0.4.161 / v1.2.3 / 3.86 天 / 12:23:25.751 都切在第一个点上，
+  // 于是反思里出现 "…agency 0." 这种碎片。
+  const cut = value.search(/[。！？]|[!?](?=\s|$)|(?<!\d)\.(?=\s|$)/);
   const first = cut > 0 ? value.slice(0, cut + 1) : value;
   return truncate(first, max);
 }
@@ -111,7 +115,13 @@ export function createReflectEngine({ traces, summaries, encode, config = {} } =
       taken.add(index);
       selected.push(rest[index]);
     }
-    const lines = selected.map(({ trace }) => `- ${sentence(trace.title || trace.content, 140)}`);
+    // 2026-12-09 P2：标题可能是 40 字截断或宿主注入句，优先用正文首句；
+    // title 只作为短标签，脏标题不再被抄进 bullet。
+    const lines = selected.map(({ trace }) => {
+      const title = String(trace.title ?? '').trim();
+      const source = title.length >= 8 && !isInjectedNoise(title) ? title : trace.content;
+      return `- ${sentence(source, 140)}`;
+    });
     const bullets = lines.map((line) => line.replace(/^- /, ''));
     // Phrasing only: same sources, same coverage maths below. The summary is
     // something I read later, so it speaks in the first person instead of
@@ -154,10 +164,15 @@ export function createReflectEngine({ traces, summaries, encode, config = {} } =
     const reflected = encode.encode({
       text: content,
       kind: 'reflection',
+      // 2026-12-09 P2：反思必须有显式标题，不能让它落成首行模板开场白
+      // （repair 的旧回填把 "这一段里，我记下了：" 当成了标题）。
+      title: `反思 ${String(periodStart).slice(0, 10)}`,
       actor: 'self',
       source: 'reflection',
       explicit: true,
-      importance: Math.max(0.5, ...selected.map(({ trace }) => Number(trace.importance) || 0.5)),
+      // 2026-12-09 P1：反思是摘要，不是新事实——不再继承源的最高分（源自己已经在库里）。
+      // 0.40–0.55 由覆盖度决定；叠上 encode 的长度/显著度加分后仍 ≤0.78，不跨 0.8 的 perm 线。
+      importance: Math.min(0.55, 0.4 + 0.2 * weightedCoverage),
       metadata: evidenceCount > 0
         ? { evidenceTriggered: true, evidenceKinds: evidence?.kinds ?? [], evidenceCount }
         : (force ? { evidenceForced: true } : {}),

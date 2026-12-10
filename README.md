@@ -7,7 +7,7 @@
 ## 当前版本
 
 ```text
-主包：dsh-cortex-memory 0.5.0
+主包：dsh-cortex-memory 0.5.3
 可选提取器：dsh-cortex-extractors（单独安装）
 DSH：>=0.2.1-rc.2 <0.5.0
 Node：>=24

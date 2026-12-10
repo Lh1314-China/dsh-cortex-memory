@@ -18,6 +18,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { recomputeEpisodeCoverage } from '../src/engines/summary-coverage.js';
 import { findDuplicateEpisodes } from '../src/engines/summary-dedupe.js';
 import { summaryId } from '../src/core/ids.js';
+import { cutTitle } from '../src/memory/title.js';
 
 const args = process.argv.slice(2);
 const apply = args.includes('--apply');
@@ -64,7 +65,9 @@ const report = {
   zombieDisputes: 0,
   aliasRows: 0,
   titles: 0,
+  templateTitles: 0,
   titleFixes: 0,
+  reflectionTitles: 0,
   coverageRewrite: null,
   noiseFacts: null,
   dedupeEpisodes: null,
@@ -89,18 +92,44 @@ function run(sql, ...params) {
   return Number(db.prepare(sql).run(...params).changes ?? 0);
 }
 
-function deriveTitle(content) {
+function titleLine(content) {
   const text = String(content ?? '').replace(/^(用户|助手|User|Assistant)\s*[：:]\s*/, '').trim();
   // Assistant-side captures start with the persona name ("助手：…"); strip that
   // short label too so the derived title is not just the name.
   const withoutName = text.replace(/^([^\s：:]{1,6})\s*[：:]\s*/, '');
   const candidate = withoutName.length >= 8 ? withoutName : text;
-  const line = candidate.split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0) ?? '';
-  const clean = line.replace(/\s+/g, ' ').replace(/^#+\s*/, '').slice(0, 60).trim();
+  return candidate.split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0) ?? '';
+}
+
+// 2026-12-09 P2：模板开场白不是标题。旧回填把 "这一段里，我记下了：" 当成标题，
+// 22 条反思在召回里全成了同一句开场白。这里明确跳过；反思由 reflectionTitle 按
+// created_at 补成 "反思 YYYY-MM-DD"，其它类型宁可留空等显式标题。
+function isTemplateHeading(line) {
+  return /^(?:这一段里|这段时间里)[，,]?\s*我记下了[：:]?$/.test(String(line ?? '').trim());
+}
+
+function deriveTitle(content) {
+  const line = titleLine(content);
+  if (!line || isTemplateHeading(line)) return null;
+  // 2026-12-09 P3：按字形/词边界切（60 字），不再 slice 出断词标题。
+  const clean = cutTitle(line, 60);
   return clean.length >= 8 ? clean : null;
 }
 
+// 2026-12-09 P2：反思的模板首行不能当标题，但也不能永远空着。
+// 用记录日期给一个显式标题，和 reflect.js 新写入的格式一致。
+function reflectionTitle(createdAt) {
+  const day = String(createdAt ?? '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? `反思 ${day}` : null;
+}
+
 const INJECTED = [
+  // 2026-12-09 P2：旧库里有「正文干净、只有 title 是注入句」的痕迹，只查 content
+  // 永远清不掉；title 一并匹配（现存 4 条 active）。
+  "title GLOB 'Elapsed since the preceding*'",
+  "title GLOB 'Time sampled*'",
+  "title GLOB 'Current runtime context*'",
+  "title GLOB '<system-reminder>*'",
   "content GLOB '用户：Time sampled*'",
   "content GLOB 'Time sampled*'",
   "content GLOB '用户：Elapsed since the preceding*'",
@@ -133,10 +162,10 @@ try {
     : count(`SELECT COUNT(*) AS c FROM traces WHERE scope_id = ? AND state = 'active' AND ${GOAL_ROUND}`, scopeId);
 
   const archiveInjected = `UPDATE traces SET state = 'archived', updated_at = ?
-    WHERE scope_id = ? AND state = 'active' AND (${INJECTED})`;
+    WHERE scope_id = ? AND state = 'active' AND COALESCE(protected, 0) = 0 AND (${INJECTED})`;
   report.injectedTraces = apply
     ? run(archiveInjected, now, scopeId)
-    : count(`SELECT COUNT(*) AS c FROM traces WHERE scope_id = ? AND state = 'active' AND (${INJECTED})`, scopeId);
+    : count(`SELECT COUNT(*) AS c FROM traces WHERE scope_id = ? AND state = 'active' AND COALESCE(protected, 0) = 0 AND (${INJECTED})`, scopeId);
 
   const groups = db.prepare(`
     SELECT level, content, GROUP_CONCAT(id) AS ids FROM summaries
@@ -169,12 +198,19 @@ try {
   // Title backfill: early captures kept "会话 N 的对话" or no title at all, which
   // made the recall block unreadable. Derive one from the first real line.
   const LEGACY_TITLE = "(title IS NULL OR title = '' OR title LIKE '会话 %')";
-  const titleRows = db.prepare(`SELECT id, content FROM traces WHERE scope_id = ? AND state = 'active' AND ${LEGACY_TITLE}`).all(scopeId);
+  const titleRows = db.prepare(`SELECT id, content, kind, created_at FROM traces WHERE scope_id = ? AND state = 'active' AND ${LEGACY_TITLE}`).all(scopeId);
   report.titles = titleRows.length;
+  // 2026-12-09 P2：空标题里有多少是模板开场白——这些不能当标题；
+  // 其中反思类可以按 created_at 回填成 "反思 YYYY-MM-DD"。
+  report.templateTitles = titleRows.filter((row) => isTemplateHeading(titleLine(row.content))).length;
+  report.reflectionTitles = titleRows.filter((row) => row.kind === 'reflection'
+    && isTemplateHeading(titleLine(row.content))
+    && reflectionTitle(row.created_at)).length;
   report.titleFixes = 0;
   if (apply) {
     for (const row of titleRows) {
-      const title = deriveTitle(row.content);
+      const title = deriveTitle(row.content)
+        || (row.kind === 'reflection' ? reflectionTitle(row.created_at) : null);
       if (title) report.titleFixes += run('UPDATE traces SET title = ?, updated_at = ? WHERE id = ?', title, now, row.id);
     }
   }
@@ -304,7 +340,7 @@ human.push(`== repair 报告（${apply ? '已写入' : '空跑，未写入'}）=
 human.push(`库：${dbPath}`);
 human.push(`归档 goal_round 旧轮次：${report.goalRounds}`);
 human.push(`归档注入上下文痕迹：${report.injectedTraces}`);
-if (report.titles) human.push(`标题回填：候选 ${report.titles} / 实修 ${report.titleFixes ?? 0}`);
+if (report.titles) human.push(`标题回填：候选 ${report.titles} / 模板跳过 ${report.templateTitles ?? 0}（其中反思可回填 ${report.reflectionTitles ?? 0}）/ 实修 ${report.titleFixes ?? 0}`);
 if (report.duplicateSummaries) human.push(`删除重复摘要：${report.duplicateSummaries}`);
 if (report.staleIntentions) human.push(`过期意图：${report.staleIntentions}`);
 if (report.fragmentRules) human.push(`退役碎片准则：${report.fragmentRules}`);

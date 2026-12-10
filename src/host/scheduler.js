@@ -395,6 +395,10 @@ export function createScheduler({
   async function runOnce() {
     if (running) return { skipped: true, reason: 'busy' };
     running = true;
+    // 2026-12-10 audit fix N-2: body was unguarded after `running = true`, so any
+    // throw (e.g. the bare memoryPolicy condition below) left `running` stuck true
+    // and every later tick returned {skipped:'busy'} forever.
+    try {
     const report = { at: new Date(now()).toISOString(), steps: {} };
     try {
       if (cortex.autonomy) report.steps.autonomy = cortex.autonomy.tick({ at: now(), max: 1 });
@@ -502,8 +506,10 @@ export function createScheduler({
     } catch (error) {
       report.steps.tick = { error: error instanceof Error ? error.message : String(error) };
     }
-    running = false;
     return report;
+    } finally {
+      running = false;
+    }
   }
 
   function start() {

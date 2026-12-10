@@ -14,7 +14,10 @@ export function scaleTierBudgets(budget, base = DEFAULT_TIER_BUDGETS) {
 }
 
 function isPerm(item) {
-  return Number(item.importance ?? 0) >= 0.8;
+  // 2026-12-09 P1：永久层留给「钉住/身份级」的锚点，不留给摘要。
+  // 反思即便 importance=1.0（老数据继承源最高分）也不进 perm；显式 protected 不受此限。
+  if (Number(item.protected ?? 0) === 1) return true;
+  return Number(item.importance ?? 0) >= 0.8 && item.kind !== 'reflection';
 }
 
 function tierOf(item, context = {}) {
@@ -108,15 +111,27 @@ export function selectTiers(items, { budgets = DEFAULT_TIER_BUDGETS, now = Date.
     const permRow = isPerm(item);
     if (!permRow) relativeRank += 1;
     const tier = tierOf(item, { rank: permRow ? 0 : relativeRank, total: relativeTotal });
-    const title = item.title ?? '(untitled)';
+    const titleText = String(item.title ?? '(untitled)');
     let line;
     if (tier === 'cold') {
       line = coldLine(item);
     } else {
-      const text = withoutTitlePrefix(item.title, gist(item, gistChars));
-      // A body that is exactly its title leaves an empty gist; do not render a
-      // dangling colon.
-      line = text ? `- [${item.layer ?? tier}] ${title}：${text}` : `- [${item.layer ?? tier}] ${title}`;
+      // 2026-12-09 P3：标题只是正文前缀时（老 40 字切 / 新 cutTitle 的「…」形），
+      // 只渲染正文一次，不再 "标题：后半句" 在切点插一个假冒号。
+      const body = String(item.snippet ?? item.summary ?? '').trim();
+      const stem = titleText.replace(/…$/, '').trim();
+      const derived = stem.length >= 8 && body.startsWith(stem);
+      if (derived) {
+        const opening = body.length > gistChars
+          ? `${body.slice(0, Math.max(0, gistChars - 1))}…`
+          : body;
+        line = `- [${item.layer ?? tier}] ${opening}`;
+      } else {
+        const text = withoutTitlePrefix(item.title, gist(item, gistChars));
+        // A body that is exactly its title leaves an empty gist; do not render a
+        // dangling colon.
+        line = text ? `- [${item.layer ?? tier}] ${titleText}：${text}` : `- [${item.layer ?? tier}] ${titleText}`;
+      }
     }
     const cost = estimateTokens(line);
     if (used[tier] + cost > limits[tier]) { omitted += 1; continue; }
