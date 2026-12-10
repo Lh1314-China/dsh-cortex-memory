@@ -4,10 +4,14 @@
 
 它不是把聊天记录堆起来，也不是只做关键词检索。Cortex 把记忆拆成工作记忆、情景痕迹、语义事实、程序技能、反思摘要与召唤卡，再配合时序事实、DSR 遗忘、混合召回、身份/情绪/关系和守护审计，让 agent 在新会话里还能把自己拼回来。
 
+## English abstract
+
+Cortex is a local-first, six-layer memory engine for DeepSeek Harness. Everything lives in one SQLite file through Node's built-in `node:sqlite` — no native module, no build step, no runtime dependency. Memory is split into working memory, episodic traces, timestamped semantic facts, procedural skills, reflective summaries and summon cards. Facts carry validity intervals and support four as-of modes: strict, historical, belief and associative. Decay follows a DSR/FSRS schedule with archival and revival, and retrieval suppression lets a competing memory yield instead of being injected. A self-state layer keeps identity, drives, mood and relationships apart from user memory. Retrieval is hybrid — full-text, optional vectors, time and importance — with weak candidates filtered before injection. A guardian layer provides self-checks, backup/validate/restore, an audit ledger and approval-gated evolution. Requires Node 24+ and DeepSeek Harness 0.2.1-rc.2 or newer (below 0.5.0).
+
 ## 当前版本
 
 ```text
-主包：dsh-cortex-memory 0.5.3
+主包：dsh-cortex-memory 0.5.4
 可选提取器：dsh-cortex-extractors（单独安装）
 DSH：>=0.2.1-rc.2 <0.5.0
 Node：>=24
@@ -31,6 +35,22 @@ Node：>=24
 | 记忆钉住 | `cortex_protect` 钉住/解钉，合并、归档、淘汰都不动它 |
 | 受控进化 | 只提案，不自动应用；要 approve 才生效，可回滚 |
 | 本地优先 | SQLite 单文件；核心引擎无外部模型依赖 |
+
+## 与同类记忆插件的对比
+
+只写各家**公开 README / npm 页**能核到的说法；查不到的一律写「未核实」，不代推、不贬低。
+
+| 维度 | Cortex（本仓库） | mnemon | prime-memory | hindsight |
+|---|---|---|---|---|
+| 分层深度 | 6 种形态：工作 / 情景 / 语义 / 程序 / 反思 / 召唤卡 | 四图知识存储（temporal、entity、semantic、causal；README 自述） | 4 层：L0 捕获 → L1 原子记忆 → L2 场景整合 → L3 画像蒸馏（npm 页 + README） | 按记忆类型分：world facts / experiences / observations / mental models（README） |
+| 时序事实 | facts 带有效区间，`cortex_as_of` 四模式（strict / historical / belief / associative） | 图含 temporal 边（README 自述）；是否有按时点回查的查询接口——未核实 | 未核实 | retain 时抽取 temporal data 与 time series（README 自述）；查询侧是否有 as-of——未核实 |
+| 遗忘机制 | DSR/FSRS 评分 + 衰减 + 归档唤醒 + 检索抑制 | 重要性衰减 + 自动去重（README 自述） | SQLite 明细保留期，默认 365 天（README） | 未核实（README 未见遗忘曲线） |
+| 自我状态 | 身份 / 驱力 / 情绪 / 关系 / 意图，与用户记忆分开的 scope | 未见；`mnemon agency` 是 agent 运行时（Preview），不是自我状态 | L3 画像蒸馏，是角色画像，不是自我状态 | mental models 与 disposition-aware reflect（README 自述） |
+| 工程记忆 | 程序技能 + `cortex_playbook`，可选 `cortex_import_powang` 导入工程经验卡 | 未核实 | 未核实 | 未核实 |
+| 依赖成本 | **0 个 npm 运行时依赖**；SQLite 走 `node:sqlite`；Node ≥ 24；无原生模块 | 分发原生 Go 二进制，Node ≥ 22，零 API key（npm 页 + README） | 5 个运行时依赖，含 `@node-rs/jieba` 原生绑定与 `sqlite-vec`，Node ≥ 22.16（npm 页） | 需 Python 服务 + PostgreSQL（Docker 或嵌入式 pg0）（README） |
+| 评测 | 受控探针 12 条 + LoCoMo / LongMemEval **检索适配器**（非官方端到端分数） | README 未见公开基准数字——未核实 | 自建 DSH-MemBench，README 自述 420 题准确率 95.2%（自述） | 官方自述 LongMemEval 达到 SOTA；第三方独立复现未核实 |
+
+<sub>对比事实取自各家公开 README / npm 页（2026-12-10），可能随版本变化；「未核实」= 该来源没有可引用的说法，不是断言对方没有。</sub>
 
 ## 工具
 
@@ -115,6 +135,13 @@ OCR/ASR 是可选提取器的能力：Windows OCR 用系统；Tesseract/Whisper 
 - 作废来源的痕迹默认**降权保留**并标记 `retired`，不是静默删除；要归档用 `cortex_forget`。
 - 反思有一道硬闸：手动反思需要外部证据（被纠正/任务失败/明确反对），没有证据会返回 `no-external-evidence`；定时巩固不受此限。
 - `cortex_evolve` 不会自己改配置；必须 approve，改完可 rollback。
+
+## 局限
+
+- **没有 token 成本看板。** 看得出注入预算，看不出「这一轮记忆花了多少钱」。
+- **没有 Provider 生态。** embedding / rerank / LLM 是有限几个适配点，不是插件市场。
+- **没有第三方独立复现的基准。** 现有数字都是本仓库自测的受控集；LoCoMo / LongMemEval 在这里只有检索适配器，不是端到端分数。
+- 技能沉淀链路已经跑通，但真实闭环样本还少。
 
 ## 许可
 
