@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.5 — 2026-12-11
+
+成本看板：LLM 调用台账（`llm_cost`），每次调用记 tokens、purpose、延迟与失败码。
+
+- 新增 `cortex_cost` 只读工具（status / report）、`GET /api/cortex/cost` 与面板「成本」小节
+- 记账是旁路：不改 prompt、返回值、重试与超时；`cost.enabled=false` 时不发任何 INSERT
+- 真值与估算分开：宿主给 usage 才写 input/output/total；没给则三列 NULL、`source='estimated'`，估算只进 `estimated_tokens`
+- 失败调用同样记账（`ok=0` + `error_code`）；写库失败只 warn 一次，`cortex_health` 可查次数
+- **新增 `llm_cost` 表，`schema_version` 不 bump（7→7）**：DDL 为 `CREATE TABLE IF NOT EXISTS`，旧库直接兼容、无需迁移
+- **成本台账是全局口径、不分 scope**：LLM 调用层只知道 purpose，面板在任何 scope 下显示的都是全库数字
+
 ## 0.5.4 — 2026-12-10
 
 搜索与元数据收口。运行行为无变化。

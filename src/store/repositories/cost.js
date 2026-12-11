@@ -179,7 +179,8 @@ export function createCostRepository({ db, config = {}, logger = null } = {}) {
         measured ? usage.totalTokens : null,
         measured ? null : Math.max(0, toInt(entry.estimatedTokens) ?? 0),
         toInt(entry.latencyMs),
-        entry.ok === false || entry.ok === 0 ? 0 : 1,
+        // 缺省视为失败：漏传 ok 的调用方不该把「不知道」记成「成功」（砚审 P1-7）。
+        entry.ok === true || entry.ok === 1 ? 1 : 0,
         entry.errorCode ? String(entry.errorCode).slice(0, 120) : null,
         measured ? 'host' : 'estimated',
       );
@@ -245,7 +246,7 @@ export function createCostRepository({ db, config = {}, logger = null } = {}) {
     let recentRows = [];
     try {
       weekRows = selectRows(weekFrom);
-      recentRows = db.prepare(`SELECT ${COLUMNS} FROM llm_cost ORDER BY at DESC LIMIT 10`).all();
+      recentRows = db.prepare(`SELECT ${COLUMNS} FROM llm_cost WHERE at >= ? ORDER BY at DESC LIMIT 10`).all(weekFrom);
     } catch (error) {
       logger?.warn?.(`cortex cost ledger read failed: ${error instanceof Error ? error.message : String(error)}`);
     }

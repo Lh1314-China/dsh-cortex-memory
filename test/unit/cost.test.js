@@ -164,3 +164,30 @@ test('a broken ledger db cannot break the main call and warns only once', async 
   assert.equal(warnings.length, 1);
   assert.ok(repo.health().writeFailures >= 2);
 });
+
+test('record() treats a missing ok flag as failure, not success (Yan P1-7)', async () => {
+  const { cortex, cleanup } = makeCortex();
+  try {
+    const now = Date.now();
+    const row = cortex.cost.record({
+      at: now,
+      purpose: 'cortex-no-ok',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    });
+    assert.equal(row.source, 'host');
+    const unspecified = cortex.cost.status().recent[0];
+    assert.equal(unspecified.purpose, 'cortex-no-ok');
+    assert.equal(unspecified.ok, false, 'an unspecified ok must never be recorded as success');
+
+    const explicit = cortex.cost.record({
+      at: now + 1,
+      purpose: 'cortex-explicit-ok',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      ok: true,
+    });
+    assert.ok(explicit.id > 0);
+    assert.equal(cortex.cost.status().recent[0].ok, true);
+  } finally {
+    cleanup();
+  }
+});
