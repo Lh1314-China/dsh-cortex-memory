@@ -19,12 +19,37 @@
 import { execSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(here, '..');
-const repoRoot = join(pluginRoot, '..', '..');
+const monoRoot = join(pluginRoot, '..', '..');
+
+/**
+ * 布局探测（2026-12-11 修：CI 上挂在 "source folder missing: D:\a\plugins\dsh-cortex-stable"）。
+ *
+ * 脚本以前写死 repoRoot = pluginRoot/../..，那是本地 monorepo 的布局
+ * （<root>/plugins/<source> + <root>/release）。但 GitHub 仓库是**单包**：
+ * 脚本就在 <repo>/scripts 下，仓库里没有 plugins/ 这一层，于是 repoRoot
+ * 被算到了 D:\a，srcDir 就成了不存在的 D:\a\plugins\...。
+ *
+ * 两种布局都要能跑，而且 release/ 必须落在**包根**下面——
+ * workflow 用相对路径 Test-Path release/... 找产物，cwd 是仓库根。
+ */
+function resolveLayout(spec) {
+  if (spec) {
+    const monoSrc = join(monoRoot, 'plugins', spec.source);
+    if (existsSync(monoSrc)) {
+      return { srcDir: monoSrc, releaseDir: join(monoRoot, 'release'), mode: 'monorepo' };
+    }
+  }
+  if (existsSync(join(pluginRoot, 'package.json'))) {
+    return { srcDir: pluginRoot, releaseDir: join(pluginRoot, 'release'), mode: 'standalone' };
+  }
+  return null;
+}
 
 const PKGS = {
   cortex: {
@@ -75,7 +100,19 @@ if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version) && !(pkgKey === 'all' && 
   process.exit(2);
 }
 
-const EXCLUDE = [/node_modules/, /\.bak/, /\.broken/, /\.p4-red-bak/, /\.git$/, /^\.gitattributes$/, /bench[\\/]results/];
+// release/ 必须排除：单包布局下 staging 就在 <repo>/release/staging 里，
+// 不排除会把上一轮的产物一起拷进新包（自包含）。.github 也不进包。
+const EXCLUDE = [
+  /node_modules/,
+  /\.bak/,
+  /\.broken/,
+  /\.p4-red-bak/,
+  /\.git$/,
+  /^\.gitattributes$/,
+  /^\.github[\\/]/,
+  /^release[\\/]/,
+  /bench[\\/]results/,
+];
 function shouldSkip(relPath) {
   const norm = relPath.replace(/\\/g, '/');
   return EXCLUDE.some((re) => re.test(norm));
@@ -83,13 +120,18 @@ function shouldSkip(relPath) {
 
 function stageAndPack(key) {
   const spec = PKGS[key];
-  const srcDir = join(repoRoot, 'plugins', spec.source);
-  if (!existsSync(srcDir)) {
-    console.error(`source folder missing: ${srcDir}`);
+  const layout = resolveLayout(spec);
+  if (!layout) {
+    console.error(`source folder missing: ${join(monoRoot, 'plugins', spec.source)} (also no package.json at ${pluginRoot})`);
     process.exit(2);
   }
-  const releaseDir = join(repoRoot, 'release');
-  const staging = join(releaseDir, 'staging', `${spec.publishName}-${version}`);
+  const { srcDir, releaseDir } = layout;
+  console.log(`[layout] ${layout.mode}: src=${srcDir} release=${releaseDir}`);
+
+  // staging 必须放在 srcDir 之外：单包布局里 srcDir 就是包根，
+  // release/ 是它自己的子目录，cpSync 会直接拒绝
+  // （ERR_FS_CP_EINVAL：不能把目录拷进自己的子目录，filter 拦不住这一步）。
+  const staging = join(tmpdir(), 'dsh-release', `${spec.publishName}-${version}`);
 
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
@@ -199,7 +241,8 @@ if (pkgKey === 'all') {
   // 只做健康检查：四个目录在不在、package.json 有没有 repository。
   const report = [];
   for (const [key, spec] of Object.entries(PKGS)) {
-    const src = join(repoRoot, 'plugins', spec.source);
+    const layout = resolveLayout(spec);
+    const src = layout?.srcDir;
     let hasRepo = false;
     let ver = '?';
     try {
@@ -207,7 +250,14 @@ if (pkgKey === 'all') {
       hasRepo = Boolean(p.repository?.url);
       ver = p.version;
     } catch { /* missing */ }
-    report.push({ key, source: spec.source, exists: existsSync(src), version: ver, repository: hasRepo });
+    report.push({
+      key,
+      source: spec.source,
+      exists: Boolean(src) && existsSync(src),
+      mode: layout?.mode ?? '-',
+      version: ver,
+      repository: hasRepo,
+    });
   }
   console.log(JSON.stringify(report, null, 2));
   process.exit(report.every((r) => r.exists) ? 0 : 1);
