@@ -4,16 +4,17 @@
  * 2026-12-10 T2 约定（涵儿划的硬线）：
  * - tokens 来源必须分开：宿主 stream 给了 usage 才写 input/output/total；
  *   没给就三列全 NULL，source='estimated'，估算值只进 estimated_tokens。
+ * - usage 优先级：finish > chunk。finish.usage 是整次调用的定论，chunk 只兜底；
+ *   两处都在时按字段合并（mergeUsage），绝不相加——否则账本翻倍。
+ * - chunk usage 按**增量**理解：多枚 chunk 会求和。宿主若发的是累计值，
+ *   必须走 finish.usage（它会覆盖 chunk），否则账本翻倍（砚审 P1-2）。
  * - 失败的调用也记（ok=0 + error_code），失败成本是看板重点。
- * - 写库失败只 warn 一次（模块级 flag），绝不影响主调用；失败次数从 health() 读。
+ * - 写库失败每个实例只 warn 一次（实例级 flag），绝不影响主调用；失败次数从 health() 读。
  * - enabled=false 时 record() 第一行就返回，一个 INSERT 都不发。
  * - retainDays 只在「本进程每天第一次记账」时顺手清理，不在每次写入时扫表。
  */
 
 const DAY_MS = 86_400_000;
-
-// 模块级：SQLite 坏掉时，别为每次调用刷一行警告。
-let warnedWriteFailure = false;
 
 function toInt(value) {
   if (value == null || value === '') return null;
@@ -26,17 +27,24 @@ function sumTokens(left, right) {
   return (left ?? 0) + (right ?? 0);
 }
 
-/** Normalize one host usage object (camelCase from DSH, snake_case tolerated). */
-function usageOf(raw) {
+/** Field-level view of one host usage object (no derived total). */
+function usageFields(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const input = toInt(raw.inputTokens ?? raw.input_tokens ?? raw.promptTokens ?? raw.prompt_tokens);
   const output = toInt(raw.outputTokens ?? raw.output_tokens ?? raw.completionTokens ?? raw.completion_tokens);
   const declared = toInt(raw.totalTokens ?? raw.total_tokens);
   if (input == null && output == null && declared == null) return null;
+  return { input, output, declared };
+}
+
+/** Normalize one host usage object (camelCase from DSH, snake_case tolerated). */
+function usageOf(raw) {
+  const fields = usageFields(raw);
+  if (!fields) return null;
   return {
-    inputTokens: input,
-    outputTokens: output,
-    totalTokens: declared ?? sumTokens(input, output),
+    inputTokens: fields.input,
+    outputTokens: fields.output,
+    totalTokens: fields.declared ?? sumTokens(fields.input, fields.output),
   };
 }
 
@@ -51,7 +59,24 @@ function addUsage(accumulated, next) {
   };
 }
 
-export { usageOf, addUsage };
+/**
+ * usage 优先级：finish > chunk。宿主两处都报 usage 时以 finish 为准，**不相加**；
+ * finish 只带部分字段（例如只有 outputTokens）时，缺的字段才从 chunk 补齐。
+ */
+function mergeUsage(primary, fallback) {
+  const top = usageFields(primary);
+  if (!top) return usageOf(fallback);
+  const bottom = usageFields(fallback);
+  if (!bottom) return usageOf(primary);
+  const inputTokens = top.input ?? bottom.input;
+  const outputTokens = top.output ?? bottom.output;
+  // 只有 primary 自己给全了 input/output 时才信它声明的 total；字段一旦混用，
+  // 任何一方声明的 total 都不再对应合并后的字段，只能按字段重算。
+  const declared = top.input != null && top.output != null ? top.declared : null;
+  return { inputTokens, outputTokens, totalTokens: declared ?? sumTokens(inputTokens, outputTokens) };
+}
+
+export { usageOf, addUsage, mergeUsage };
 
 function startOfDay(ms) {
   const date = new Date(ms);
@@ -106,6 +131,9 @@ export function createCostRepository({ db, config = {}, logger = null } = {}) {
   const estimatePerMillion = Math.max(0, Number(settings.estimatePerMillion) || 0);
 
   let writeFailures = 0;
+  // 实例级：SQLite 坏掉时，别为每次调用刷一行警告；但每个实例各自 warn 一次——
+  // 模块级 flag 会让第二个（重建的）实例彻底静音，问题反而不可见。
+  let warnedWriteFailure = false;
   let lastFailureAt = null;
   let lastFailureMessage = null;
   let lastPruneDay = null;

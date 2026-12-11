@@ -9,8 +9,12 @@ import { createCostRepository } from '../../src/store/repositories/cost.js';
 
 const silent = { warn() {}, info() {}, error() {} };
 
-/** Minimal host: one text chunk, optional usage chunk, then finish. */
-function fakeHost({ text = 'hello', usage = { inputTokens: 12, outputTokens: 8, totalTokens: 20 }, error = null } = {}) {
+/**
+ * Minimal host: one text chunk, optional usage chunk, then finish.
+ * `finishUsage` exercises hosts that report usage on the finish chunk instead
+ * of (or in addition to) a standalone usage chunk.
+ */
+function fakeHost({ text = 'hello', usage = { inputTokens: 12, outputTokens: 8, totalTokens: 20 }, finishUsage = null, error = null } = {}) {
   return {
     get(name) {
       if (name === 'llm') {
@@ -18,8 +22,12 @@ function fakeHost({ text = 'hello', usage = { inputTokens: 12, outputTokens: 8, 
           async *stream() {
             if (error) throw error;
             if (text) yield { type: 'text-delta', text };
-            if (usage) yield { type: 'usage', usage };
-            yield { type: 'finish', reason: { kind: 'stop' } };
+            if (Array.isArray(usage)) {
+              for (const u of usage) yield { type: 'usage', usage: u };
+            } else if (usage) {
+              yield { type: 'usage', usage };
+            }
+            yield { type: 'finish', reason: { kind: 'stop' }, ...(finishUsage ? { usage: finishUsage } : {}) };
           },
         };
       }
@@ -187,6 +195,141 @@ test('record() treats a missing ok flag as failure, not success (Yan P1-7)', asy
     });
     assert.ok(explicit.id > 0);
     assert.equal(cortex.cost.status().recent[0].ok, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('both usage sources present: finish wins and nothing is summed', async () => {
+  // 0.5.5 这里会翻倍（24/16/40）。finish.usage 是整次调用的定论，chunk 只兜底。
+  const { adapter, cortex, cleanup } = makeCortex({
+    host: {
+      usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+      finishUsage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
+    },
+  });
+  try {
+    assert.equal(await adapter.complete({ prompt: 'p', purpose: 'cortex-both-sources' }), 'hello');
+    const status = cortex.cost.status();
+    assert.equal(status.today.calls, 1, 'one call must produce exactly one row');
+    const row = status.recent[0];
+    assert.equal(row.source, 'host');
+    assert.equal(row.inputTokens, 12);
+    assert.equal(row.outputTokens, 8);
+    assert.equal(row.totalTokens, 20);
+    assert.equal(row.estimatedTokens, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('only a usage chunk: the chunk is the truth', async () => {
+  const { adapter, cortex, cleanup } = makeCortex({
+    host: { usage: { inputTokens: 30, outputTokens: 20, totalTokens: 50 }, finishUsage: null },
+  });
+  try {
+    assert.equal(await adapter.complete({ prompt: 'p', purpose: 'cortex-chunk-only' }), 'hello');
+    const row = cortex.cost.status().recent[0];
+    assert.equal(row.source, 'host');
+    assert.equal(row.inputTokens, 30);
+    assert.equal(row.outputTokens, 20);
+    assert.equal(row.totalTokens, 50);
+  } finally {
+    cleanup();
+  }
+});
+
+test('only finish usage: the finish is the truth', async () => {
+  const { adapter, cortex, cleanup } = makeCortex({
+    host: { usage: null, finishUsage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } },
+  });
+  try {
+    assert.equal(await adapter.complete({ prompt: 'p', purpose: 'cortex-finish-only' }), 'hello');
+    const row = cortex.cost.status().recent[0];
+    assert.equal(row.source, 'host');
+    assert.equal(row.inputTokens, 7);
+    assert.equal(row.outputTokens, 3);
+    assert.equal(row.totalTokens, 10);
+    assert.equal(row.estimatedTokens, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('partial finish usage merges per field instead of adding blocks', async () => {
+  // finish 只报 output：input 从 chunk 补齐，output 用 finish，绝不相加。
+  const { adapter, cortex, cleanup } = makeCortex({
+    host: {
+      usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
+      finishUsage: { outputTokens: 50 },
+    },
+  });
+  try {
+    assert.equal(await adapter.complete({ prompt: 'p', purpose: 'cortex-partial-finish' }), 'hello');
+    const row = cortex.cost.status().recent[0];
+    assert.equal(row.source, 'host');
+    assert.equal(row.inputTokens, 12);
+    assert.equal(row.outputTokens, 50);
+    assert.equal(row.totalTokens, 62);
+  } finally {
+    cleanup();
+  }
+});
+
+test('no usage anywhere: source=estimated with all truth columns NULL', async () => {
+  const { adapter, cortex, cleanup } = makeCortex({ host: { usage: null, finishUsage: null } });
+  try {
+    assert.equal(await adapter.complete({ prompt: '一段没有宿主导航 usage 的提示词', purpose: 'cortex-no-usage' }), 'hello');
+    const row = cortex.cost.status().recent[0];
+    assert.equal(row.source, 'estimated');
+    assert.equal(row.inputTokens, null);
+    assert.equal(row.outputTokens, null);
+    assert.equal(row.totalTokens, null);
+    assert.ok(row.estimatedTokens > 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('the warn-once flag is per instance: a rebuilt ledger still reports its own failure', async () => {
+  // 0.5.5 的 flag 在模块级：第一个坏实例 warn 过之后，重建的实例彻底静音，
+  // SQLite 坏掉的事实只留在旧实例的 health() 里。每个实例各 warn 一次。
+  const warnings = [];
+  const logger = { warn(message) { warnings.push(message); }, info() {}, error() {} };
+  const brokenDb = () => ({ prepare() { return { run() { throw new Error('disk full'); } }; } });
+  const first = createCostRepository({ db: brokenDb(), config: { cost: { enabled: true } }, logger });
+  const second = createCostRepository({ db: brokenDb(), config: { cost: { enabled: true } }, logger });
+
+  first.record({ purpose: 'cortex-first', usage: { inputTokens: 1, outputTokens: 1 } });
+  first.record({ purpose: 'cortex-first-again', usage: { inputTokens: 1, outputTokens: 1 } });
+  assert.equal(warnings.length, 1, 'one instance must still warn exactly once');
+
+  second.record({ purpose: 'cortex-second', usage: { inputTokens: 1, outputTokens: 1 } });
+  assert.equal(warnings.length, 2, 'a separate instance gets its own single warning');
+
+  assert.ok(first.health().writeFailures >= 2);
+  assert.ok(second.health().writeFailures >= 1, 'health() keeps counting per instance');
+});
+
+test('two incremental usage chunks sum when finish carries none (documented contract)', async () => {
+  // Contract (documented in cost.js header): chunk usage is INCREMENTAL, so two
+  // chunks add up. A host that streams CUMULATIVE values must put them on finish,
+  // which overrides the chunks. This test pins the incremental side of that rule.
+  const { adapter, cortex, cleanup } = makeCortex({
+    host: {
+      usage: [
+        { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+      ],
+    },
+  });
+  try {
+    await adapter.complete({ prompt: 'p', purpose: 'cortex-chunk-sum' });
+    const row = cortex.cost.status().recent[0];
+    assert.equal(row.source, 'host');
+    assert.equal(row.inputTokens, 14);
+    assert.equal(row.outputTokens, 7);
+    assert.equal(row.totalTokens, 21);
   } finally {
     cleanup();
   }

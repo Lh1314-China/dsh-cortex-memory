@@ -63,7 +63,8 @@ window.__ModuleLoader__.load({
         tabLife: '生活',
         tabGraph: '图',
         tabCost: '成本',
-        costTotal: '这段时间的 tokens',
+        costTotal: '这段时间的 tokens（宿主真值）',
+        costEstimateLine: '另估 ~{n}（宿主未报 usage）',
         costDays7: '近 7 天',
         costDays30: '近 30 天',
         costCalls: '调用',
@@ -342,7 +343,8 @@ window.__ModuleLoader__.load({
         tabLife: 'Life',
         tabGraph: 'Graph',
         tabCost: 'Cost',
-        costTotal: 'Tokens in range',
+        costTotal: 'Tokens in range (host truth)',
+        costEstimateLine: 'Another ~{n} estimated (host reported no usage)',
         costDays7: 'Last 7 days',
         costDays30: 'Last 30 days',
         costCalls: 'Calls',
@@ -2765,7 +2767,9 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
       const { data, error, busy, reload } = useEndpoint(`/cost?action=report&days=${days}`);
       const buckets = Array.isArray(data?.byDay) ? data.byDay : [];
       const purposes = Array.isArray(data?.byPurpose) ? data.byPurpose : [];
-      const tokensOf = (item) => Number(item?.totalTokens ?? 0) + Number(item?.estimatedTokens ?? 0);
+      // 大数字/柱状图/占比只算宿主真值；估算值永远单独报，不混进来（砚审 0.5.6 第④条）。
+      const truthOf = (item) => Number(item?.totalTokens ?? 0);
+      const estOf = (item) => Number(item?.estimatedTokens ?? 0);
       const fmt = (value) => {
         const n = Number(value);
         if (!Number.isFinite(n) || n <= 0) return '0';
@@ -2773,9 +2777,10 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
         if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
         return String(Math.trunc(n));
       };
-      const max = Math.max(1, ...buckets.map(tokensOf));
-      const purposeMax = Math.max(1, ...purposes.map(tokensOf));
-      const total = data?.totals ? tokensOf(data.totals) : 0;
+      const max = Math.max(1, ...buckets.map(truthOf));
+      const purposeMax = Math.max(1, ...purposes.map(truthOf));
+      const total = data?.totals ? truthOf(data.totals) : 0;
+      const estimate = data?.totals ? estOf(data.totals) : 0;
       return h('div', {}, [
         h('div', { key: 'line', className: 'cortex-line' }, [
           h('button', { key: '7', type: 'button', className: `cortex-btn${days === 7 ? ' primary' : ''}`, onClick: () => setDays(7) }, t('costDays7')),
@@ -2788,7 +2793,10 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
           h('div', { key: 'sum', className: 'cortex-card' }, [
             h('h4', {}, t('costTotal')),
             h('div', { className: 'cortex-big' }, `${fmt(total)} tokens`),
-            h('div', { className: 'cortex-meta' }, `${t('costCalls')} ${data.totals.calls} · ${t('costFailed')} ${data.totals.failed} · ${t('costEstimated')} ${fmt(data.totals.estimatedTokens)}`),
+            estimate > 0
+              ? h('div', { className: 'cortex-meta' }, t('costEstimateLine').replace('{n}', fmt(estimate)))
+              : null,
+            h('div', { className: 'cortex-meta' }, `${t('costCalls')} ${data.totals.calls} · ${t('costFailed')} ${data.totals.failed}`),
             data.estimatedCost != null ? h('div', { className: 'cortex-meta' }, `${t('costPrice')} ${data.estimatedCost} · ${t('costPriceHint')}（${data.estimatePerMillion}）`) : null,
           ]),
           h('div', { key: 'day', className: 'cortex-card', style: { marginTop: 10 } }, [
@@ -2797,15 +2805,14 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
               ? h('div', { className: 'cortex-cost-bars' }, buckets.map((item) => h('div', {
                 key: item.day,
                 className: 'cortex-cost-col',
-                title: `${item.day}: ${fmt(tokensOf(item))} tokens · ${item.calls} calls · ${item.failed} failed`,
+                title: `${item.day}: ${fmt(truthOf(item))} tokens${estOf(item) > 0 ? ` · ${t('costEstimated')} ${fmt(estOf(item))}` : ''} · ${item.calls} calls · ${item.failed} failed`,
               }, [
-                h('div', { className: `cortex-cost-bar${Number(item.estimatedTokens) > Number(item.totalTokens) ? ' est' : ''}`, style: { height: `${Math.max(2, Math.round((tokensOf(item) / max) * 72))}px` } }),
+                h('div', { className: 'cortex-cost-bar', style: { height: `${Math.max(2, Math.round((truthOf(item) / max) * 72))}px` } }),
                 h('span', { className: 'cortex-cost-day' }, String(item.day).slice(5)),
               ])))
               : h('div', { className: 'cortex-meta' }, t('costNoData')),
             h('div', { className: 'cortex-cost-legend' }, [
               h('span', { key: 'host' }, [h('span', { key: 's', className: 'cortex-cost-swatch' }), t('costHost')]),
-              h('span', { key: 'est' }, [h('span', { key: 's', className: 'cortex-cost-swatch est' }), t('costEstimated')]),
             ]),
           ]),
           h('div', { key: 'purpose', className: 'cortex-card', style: { marginTop: 10 } }, [
@@ -2813,8 +2820,8 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
             purposes.length
               ? purposes.map((item) => h('div', { key: item.purpose, className: 'cortex-row' }, [
                 h('span', { style: { flex: '0 0 110px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: item.purpose }, item.purpose),
-                h('div', { className: 'cortex-bar', style: { flex: 1 } }, [h('span', { style: { width: `${Math.max(1, Math.round((tokensOf(item) / purposeMax) * 100))}%` } })]),
-                h('span', { className: 'cortex-meta' }, `${fmt(tokensOf(item))} · ${item.calls}${item.failed ? ` · ✗${item.failed}` : ''}`),
+                h('div', { className: 'cortex-bar', style: { flex: 1 } }, [h('span', { style: { width: `${Math.max(1, Math.round((truthOf(item) / purposeMax) * 100))}%` } })]),
+                h('span', { className: 'cortex-meta' }, `${fmt(truthOf(item))} · ${item.calls}${item.failed ? ` · ✗${item.failed}` : ''}${estOf(item) > 0 ? ` · ${t('costEstimated')} ${fmt(estOf(item))}` : ''}`),
               ]))
               : h('div', { className: 'cortex-meta' }, t('costNoData')),
           ]),

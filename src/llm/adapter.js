@@ -4,7 +4,7 @@
  * caller falls back to deterministic extraction/reflection.
  */
 import { estimateTokens } from '../memory/tokenizer.js';
-import { addUsage } from '../store/repositories/cost.js';
+import { addUsage, mergeUsage } from '../store/repositories/cost.js';
 
 function errorCodeOf(error) {
   if (!error) return 'unknown';
@@ -105,21 +105,28 @@ export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, 
     };
     let text = '';
     let finish = null;
-    let usage = null;
+    // usage 优先级：finish > chunk。finish.usage 是宿主对整次调用的定论（可能是
+    // 累计值），chunk usage 只在 finish 没带 usage 时兜底；两处都在时按字段合并，
+    // 绝不相加——否则账本翻倍（砚审 0.5.6 第①条）。
+    let chunkUsage = null;
+    let finishUsage = null;
     const costing = costRecorder && costRecorder.enabled !== false ? costRecorder : null;
     const startedAt = Date.now();
     const record = (ok, errorCode = null) => {
       if (!costing) return;
       try {
+        // 合并也在 try 内：mergeUsage 虽然只做数值归一化，但 usageFields 会
+        // Number(obj) 一次，带 valueOf 的野对象仍可能抛（砚审 P1-1）。
+        const recordedUsage = mergeUsage(finishUsage, chunkUsage);
         costing.record({
           at: Date.now(),
           purpose: String(purpose ?? '').trim() || 'unknown',
           provider: sel.provider,
           model: sel.model,
-          usage,
+          usage: recordedUsage,
           // Only meaningful when the host omitted usage; the repository keeps
           // truth and estimate in separate columns and labels the row's source.
-          estimatedTokens: usage ? null : estimateTokens(`${system}\n${prompt}`) + estimateTokens(text),
+          estimatedTokens: recordedUsage ? null : estimateTokens(`${system}\n${prompt}`) + estimateTokens(text),
           latencyMs: Date.now() - startedAt,
           ok,
           errorCode,
@@ -131,10 +138,11 @@ export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, 
     try {
       for await (const chunk of service.stream(options)) {
         if (chunk?.type === 'text-delta' && chunk.text) text += chunk.text;
-        if (costing && chunk?.type === 'usage') usage = addUsage(usage, chunk.usage);
+        if (costing && chunk?.type === 'usage') chunkUsage = addUsage(chunkUsage, chunk.usage);
         if (chunk?.type === 'finish') {
           finish = chunk.reason ?? null;
-          if (costing && chunk?.usage) usage = addUsage(usage, chunk.usage);
+          // finish.usage 覆盖（而不是累加）先前看到的 chunk usage。
+          if (costing && chunk?.usage) finishUsage = chunk.usage;
           if (finish?.kind === 'error') {
             logger?.warn?.(`cortex llm finish error: ${JSON.stringify(finish).slice(0, 1000)}`);
             record(false, finishErrorCode(finish));

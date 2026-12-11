@@ -1,0 +1,4 @@
+# bin/* 与 *.mjs 必须用 LF 入库：远端是 LF，Windows 检出转成 CRLF 后
+# pnpm pack 会直接拒绝（ERR_PNPM_BIN_CRLF），0.5.5 差点因此打包失败。
+bin/* text eol=lf
+*.mjs text eol=lf
