@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.7 — 2026-12-11
+
+发布物与文档对齐（砚审三条建议的第一批）。
+
+- **一键包是真的了**：`scripts/oneclick/install.cmd` + `install.ps1` + `install-engines.ps1` 进包——找 DSH CLI、校验 SHA256、备份 profile、`-DryRun` / `-Upgrade` / `-SkipExtractor` / `-Profile`；安装器不联网、不装系统组件。
+- **`scripts/release.mjs` 一条命令出全套**：tgz + oneclick.zip + SHA256SUMS，不再手工拼。
+- **评测入口 `bench/e2e.mjs`**：一条命令跑合成集 / LoCoMo / LongMemEval 的检索层（recall@k、hit@k、MRR、nDCG、p50/p95），结果写 `bench/results/` 并作为 CI artifact 公开。
+- **CI 矩阵**：windows + ubuntu × Node 24/26，另加一个 retrieval bench job。
+- `dsh-powang` 补上 repository / bugs / homepage（npm 页此前无法回流 GitHub）。
+- README：版本号、安装参数、评测段与「局限」全部对齐现状（删掉「没有成本看板」这句过期的话）。
+
 ## 0.5.6 — 2026-12-11
 
 复审收口（砚审 P0 无 GO，三条 P1 一并收掉）。

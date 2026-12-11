@@ -11,7 +11,7 @@ Cortex is a local-first, six-layer memory engine for DeepSeek Harness. Everythin
 ## 当前版本
 
 ```text
-主包：dsh-cortex-memory 0.5.4
+主包：dsh-cortex-memory 0.5.7
 可选提取器：dsh-cortex-extractors（单独安装）
 DSH：>=0.2.1-rc.2 <0.5.0
 Node：>=24
@@ -85,18 +85,18 @@ dsh plugin --profile desktop add dsh-cortex-extractors@latest
 
 ### Windows 一键包
 
-从 GitHub Releases 下载 `cortex-memory-oneclick-*`，解压后：
+从 GitHub Releases 下载 `dsh-cortex-memory-*-oneclick.zip`，解压后：
 
 1. 关闭 DSH；
 2. 双击 `install.cmd`；
-3. 按提示选择 profile；装完重启 DSH。
+3. 装完重启 DSH。
 
-安装器会自己找 DSH CLI、校验 SHA256、备份 profile，再装公开包。
+安装器会自己找 DSH CLI、校验 SHA256、备份 profile，再装公开包（默认 profile 是 `desktop`）。
 
 ```powershell
-.\install.ps1 -DryRun              # 只看将做什么
-.\install.ps1 -Profile desktop     # 干净安装
-.\install.ps1 -Upgrade             # 已装公开包时备份升级
+.\install.ps1 -DryRun              # 只看将做什么，不改任何文件
+.\install.ps1 -Profile desktop     # 指定 profile
+.\install.ps1 -Upgrade             # 已装公开包时备份后覆盖
 .\install.ps1 -SkipExtractor       # 不装提取器
 ```
 
@@ -106,18 +106,13 @@ dsh plugin --profile desktop add dsh-cortex-extractors@latest
 
 想要更好的本地语义召回，可以接 Ollama + `bge-m3`：
 
-- 一键包会**检测** Ollama / bge-m3；缺失时询问一次是否安装/拉取，默认选否。
-- 不选或非交互运行：**一个字节都不下载**。
-- 显式选择：
+- 一键包**检测** Ollama / bge-m3，缺失时**只提示**，不会静默下载或安装（安装器从不动系统）。
+- 显式安装：
 
 ```powershell
-.\install.ps1 -InstallOllama -PullBgeM3
-.\install.ps1 -PullBgeM3
-.\check-env.ps1                    # 只读检测
-.\install-engines.ps1 -DryRun      # 只看计划
+.\install-engines.ps1 -DryRun      # 只看现状与将要执行的命令
+.\install-engines.ps1 -Install     # 拉 bge-m3（约 1.2GB；Ollama 需你先自己装）
 ```
-
-没有 winget 时不会静默下载安装包；只提示官方下载页。
 
 OCR/ASR 是可选提取器的能力：Windows OCR 用系统；Tesseract/Whisper 需要本地引擎，安装器只做显式开关下载，不静默提权。
 
@@ -136,11 +131,27 @@ OCR/ASR 是可选提取器的能力：Windows OCR 用系统；Tesseract/Whisper 
 - 反思有一道硬闸：手动反思需要外部证据（被纠正/任务失败/明确反对），没有证据会返回 `no-external-evidence`；定时巩固不受此限。
 - `cortex_evolve` 不会自己改配置；必须 approve，改完可 rollback。
 
+## 评测
+
+一条命令，零模型调用，产出可复现 JSON：
+
+```powershell
+node bench/e2e.mjs                                     # 合成集 1000 条 / 每任务 60 查询
+node bench/e2e.mjs --dataset=locomo --path=locomo10.json
+node bench/e2e.mjs --dataset=longmemeval --path=longmemeval_s.json
+```
+
+结果写到 `bench/results/e2e-*.json`；CI 每次 push 都跑合成集并把 JSON 作为 artifact 上传。
+
+指标是**检索层**的 recall@k / hit@k / MRR / nDCG 加 p50/p95，**不是**端到端问答分数。
+
+参考值（v0.5.7，1000 条 / 每任务 60 查询，无向量引擎）：needle recall@10 **100%**、hit@10 100%、p50 7.8ms；theme hit@10 **100%**（recall@10 14%，因为一个主题平均 70 条相关、top-10 覆盖不完）；paraphrase **0%**——改写召回要靠 Ollama + bge-m3，没装就是 0，这个数是真的，不是回归。
+
 ## 局限
 
-- **没有 token 成本看板。** 看得出注入预算，看不出「这一轮记忆花了多少钱」。
+- **成本看板只统计本插件自己发出的调用。** `llm_cost` 记的是 cortex 的抽取/摘要/反思等调用，宿主其他插件的模型花费不在这里。0.5.5 起有台账 + `cortex_cost` 工具 + 成本页。
 - **没有 Provider 生态。** embedding / rerank / LLM 是有限几个适配点，不是插件市场。
-- **没有第三方独立复现的基准。** 现有数字都是本仓库自测的受控集；LoCoMo / LongMemEval 在这里只有检索适配器，不是端到端分数。
+- **没有第三方独立复现的端到端基准。** `bench/e2e.mjs` 能跑 LoCoMo / LongMemEval 的**检索层**指标（recall@k / MRR / nDCG，零模型调用、可复现），端到端问答分数需要 API key，由 CI 手动触发产出并公开 JSON。
 - 技能沉淀链路已经跑通，但真实闭环样本还少。
 
 ## 许可

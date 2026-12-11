@@ -6,23 +6,40 @@ on:
 
 jobs:
   test:
-    runs-on: windows-latest
+    name: test / ${{ matrix.os }} / node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        node: ['24', '26']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Unit + integration tests
+        run: node --test --test-isolation=none
+
+      - name: Governance self-test (throwaway temp DB)
+        run: node bench/governance.mjs --passes 2 --topk 5
+
+  retrieval-bench:
+    name: retrieval bench (synthetic, reproducible)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - shell: pwsh
-        run: |
-          $files = @(
-            Get-ChildItem "test/unit/*.test.js", "test/integration/*.test.js" |
-              ForEach-Object { $_.FullName }
-          )
-          Write-Host "node: $(node --version)"
-          Write-Host "test files: $($files.Count)"
-          node --test --test-isolation=none @files
-      - shell: pwsh
-        run: |
-          # Governance self-test: writes/overwrites/recalls on a throwaway temp DB
-          # (never the real store), then prints the three numbers.
-          node bench/governance.mjs --passes 2 --topk 5
+
+      - name: Synthetic retrieval benchmark
+        run: node bench/e2e.mjs --dataset=synthetic --count=1000 --queries=60
+
+      - name: Upload benchmark result
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench/results/e2e-*.json
+          if-no-files-found: error
