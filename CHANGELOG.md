@@ -6,7 +6,7 @@
 
 - 记账的 `mergeUsage` 移回 `try` 内：带 `valueOf` 的野 usage 对象也不会把异常抛给 `complete()`（P1-1）
 - 写死 usage 契约：**chunk usage 按增量理解**（多枚求和），累计值必须放 `finish.usage`（它覆盖 chunk）；新增「两枚增量 chunk 求和」测试（P1-2）
-- `.gitattributes` 删掉误写的 `* text=auto eol=lf` 行，只保留 `bin/*` 与 `*.mjs` 强制 LF（P1-3）
+- `.gitattributes` 去掉自指的 `.gitattributes text eol=lf` 规则（不必要），只保留 `bin/*` 与 `*.mjs` 强制 LF（P1-3）
 
 ## 0.5.5 — 2026-12-11
 
