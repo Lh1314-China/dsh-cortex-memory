@@ -11,17 +11,28 @@ export function overridesPath(dataRoot) {
   return path.join(path.resolve(String(dataRoot ?? '.')), FILE);
 }
 
+// 2026-12-11 C 组（淬审查 P1）：文件坏掉时以前静默失效——可能悄悄打开/关闭安全开关。
+// 读取仍是「失败就退回默认」（不能因为配置坏了就不启动），但错误要留下出口给 /health。
+let lastReadError = null;
+export function overridesReadError() {
+  return lastReadError;
+}
+
 export function readOverrides(dataRoot) {
   const file = overridesPath(dataRoot);
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    lastReadError = null;
     if (!parsed || typeof parsed !== 'object') return { version: 1, current: {}, history: [] };
     return {
       version: 1,
       current: parsed.current && typeof parsed.current === 'object' ? parsed.current : {},
       history: Array.isArray(parsed.history) ? parsed.history : [],
     };
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // ENOENT = 还没建过这个文件，属于正常状态，不算错误。
+    lastReadError = /ENOENT/.test(message) ? null : { file, error: message };
     return { version: 1, current: {}, history: [] };
   }
 }

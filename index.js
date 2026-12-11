@@ -29,6 +29,8 @@ export const Config = Schema ? Schema.object({
     userAliases: Schema.array(Schema.string()).default([]).description('用户的其他叫法（如 用户），统一归到 userAddress 名下'),
   }).description('人格称呼配置'),
   readOnlyScopes: Schema.array(Schema.string()).default([]).description('只读共享 scope 列表'),
+  // 2026-12-11（A 组，淬审查 P1）：附件检查/提取的目录白名单；空数组 = 不限制（默认）
+  attachmentRoots: Schema.array(Schema.string()).default([]).description('附件检查允许读取的目录白名单；空数组=不限制'),
   scopeWriteGrants: Schema.array(Schema.any()).default([]).description('显式写授权：scope:agent 或 {grant, until}'),
   contextBudget: Schema.natural().default(2600).description('检索注入的 token 预算'),
   promptBudget: Schema.natural().default(2400).description('常驻自我/工作记忆提示词预算'),

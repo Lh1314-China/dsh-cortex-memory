@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import { integrityCheck } from '../store/database.js';
 import { nowIso } from '../core/time.js';
 import { suppressionOf } from './inhibition.js';
+import { overridesReadError } from '../core/feature-overrides.js';
+import { modelConfigReadError } from '../core/model-config.js';
+import { tokensCacheStats } from '../memory/tokenizer.js';
 
 /**
  * Health is an audit, not a score for its own sake. Every issue must point to a
@@ -393,6 +396,11 @@ export function createHealthEngine({
       // distinguish "quiet heartbeat" from "nothing has run in hours".
       maintainLastChanged: recorded,
       summaryLayers,
+      // 2026-12-11 C 组：配置文件读取失败（功能覆盖 / 模型配置）不再无声降级，
+      // 这里给一个稳定出口；空数组 = 两份配置都读得出来。
+      configIssues: [overridesReadError(), modelConfigReadError()].filter(Boolean),
+      // 2026-12-11（第 7 轮）：token 缓存是热路径，但以前完全没有观测出口。
+      tokenCache: tokensCacheStats(),
     };
   }
 

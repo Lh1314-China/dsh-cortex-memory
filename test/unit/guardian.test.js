@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createCortex } from '../../src/service/cortex.js';
@@ -88,4 +88,49 @@ test('budget guard enforces call and token limits', () => {
   assert.equal(guard.spend(1).ok, false);
   now = 3_600_001;
   assert.equal(guard.spend(10).ok, true);
+});
+
+// 2026-12-11 P0（淬审计）：backup() 以前会把目标先 rmSync 再 VACUUM INTO，
+// 而路径只被限制在 dataRoot 内 —— 活库和配置文件都能被当成“备份目标”删掉。
+test('guardian refuses to back up onto the live database', () => {
+  const { dir, cortex } = setup();
+  try {
+    cortex.write({ text: '活库里的记忆。', explicit: true });
+    const before = statSync(cortex.config.dbFile).size;
+    const refused = cortex.guardian.backup(cortex.config.dbFile);
+    assert.equal(refused.refused, 'live-db');
+    assert.equal(refused.path, null);
+    assert.equal(statSync(cortex.config.dbFile).size, before, '活库必须原封不动');
+    assert.ok(cortex.search('活库里的记忆').items.length > 0, '拒绝之后库仍然可用');
+  } finally {
+    cortex.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('guardian refuses to overwrite a non-backup file inside dataRoot', () => {
+  const { dir, cortex } = setup();
+  try {
+    const configFile = path.join(dir, 'feature-overrides.json');
+    writeFileSync(configFile, '{"version":1}', 'utf8');
+    const refused = cortex.guardian.backup(configFile);
+    assert.equal(refused.refused, 'not-a-backup-file');
+    assert.equal(refused.path, null);
+    assert.equal(readFileSync(configFile, 'utf8'), '{"version":1}', '配置文件必须原封不动');
+  } finally {
+    cortex.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('guardian still backs up to a normal .sqlite target', () => {
+  const { dir, cortex } = setup();
+  try {
+    const result = cortex.guardian.backup(path.join(dir, 'guard-ok.sqlite'));
+    assert.equal(result.refused, undefined);
+    assert.ok(result.bytes > 0);
+  } finally {
+    cortex.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

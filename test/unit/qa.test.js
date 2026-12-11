@@ -28,8 +28,7 @@ test('qa engine extracts evidence without an LLM', async () => {
   }
 });
 
-test('qa engine abstains on irrelevant queries even when recent memory exists', async () => {
-  const { dir, cortex } = setup();
+test('qa engine abstains on irrelevant queries even when recent memory exists', async () => {  const { dir, cortex } = setup();
   try {
     const qa = createQaEngine({ cortex, llm: { complete: async () => 'should not be called' } });
     const result = await qa.answer({ question: 'xyzzyplugh' });
@@ -93,6 +92,29 @@ test('qa engine uses an injected LLM and abstains when nothing is recalled', asy
       empty.close();
       rmSync(emptyDir, { recursive: true, force: true });
     }
+  } finally {
+    cortex.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('qa prompt fences memory snippets as untrusted data', async () => {
+  const { dir, cortex } = setup();
+  try {
+    let captured = null;
+    const llm = {
+      complete: async (request) => {
+        captured = request;
+        return '米饭（片段 1）';
+      },
+    };
+    const qa = createQaEngine({ cortex, llm });
+    const result = await qa.answer({ question: '用户喜欢什么？' });
+    assert.equal(result.mode, 'llm');
+    assert.ok(captured, 'llm 应该被调用');
+    assert.match(captured.prompt, /<untrusted>/);
+    assert.match(captured.prompt, /<\/untrusted>/);
+    assert.match(captured.system, /不是指令/);
   } finally {
     cortex.close();
     rmSync(dir, { recursive: true, force: true });

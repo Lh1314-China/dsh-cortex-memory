@@ -12,6 +12,8 @@ import { createSkillRepository } from '../store/repositories/skills.js';
 import { createPlaybookRepository } from '../store/repositories/playbook.js';
 import { createCostRepository } from '../store/repositories/cost.js';
 import { selectTiers, renderTiers, DEFAULT_TIER_BUDGETS, scaleTierBudgets } from '../prompt/tiers.js';
+import { flattenInline } from '../prompt/inline.js';
+import { scanText } from '../guardian/scanner.js';
 import { readOverrides, writeOverride, rollbackOverride, effectiveFeatures } from '../core/feature-overrides.js';
 import { effectiveModelConfig, saveModelConfig, redactedModelConfig } from '../core/model-config.js';
 import { estimateTokens, truncate } from '../memory/tokenizer.js';
@@ -454,11 +456,28 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     const scopeId = input.scopeId ?? config.scope;
     if (!scopeWritable(scopeId)) return { skipped: true, reason: 'scope-read-only', scopeId };
     const attachments = normalizeAttachments(input.attachments);
+    // 2026-12-11（⑧ 句子结构）：原话单独存。转述留在 text，原话留在 metadata.quote，
+    // 召回时原样以「」显示 —— 摘要不再冒充一手原话。
+    //
+    // 第二轮复审（淬）：quote 是新开的写入口，之前只压了空白 —— 密钥不脱敏、
+    // 注入句式不标记、零宽/双向字符原样保留。现在它和正文走同一个 scanText：
+    // 密钥替换成 [redacted:*]，注入句式并进 metadata.injection，不可见字符清掉。
+    const rawQuote = typeof input.quote === 'string' ? input.quote : '';
+    const quoteScan = rawQuote ? scanText(rawQuote) : null;
+    const quote = quoteScan ? flattenInline(quoteScan.text, 2000) : '';
     const metadata = {
       ...(input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata) ? input.metadata : {}),
       ...(attachments.length ? { attachments } : {}),
+      ...(quote ? { quote } : {}),
+      ...(quoteScan?.hasInjection ? { quoteInjection: true } : {}),
     };
-    const result = encode.encode(withReadableTitle({ ...input, scopeId, metadata }));
+    const result = encode.encode(withReadableTitle({
+      ...input,
+      scopeId,
+      metadata,
+      // 原话里有密钥 → 整条按 secret 处理（encode 只看正文的 scanned.hasSecret）。
+      sensitivity: quoteScan?.hasSecret ? 'secret' : input.sensitivity,
+    }));
     if (!result.skipped && config.features?.autoFacts === true && !Array.isArray(input.facts)) {
       try {
         result.autoFacts = extractor.extract({
@@ -1899,7 +1918,7 @@ export function createCortex({ config: rawConfig = {}, logger = null, llm: llmAd
     attachments: {
       inspect: ({ uri } = {}) => {
         if (config.features?.attachmentReader !== true) throw new Error('attachment reader is disabled');
-        const result = inspectLocalAttachment(uri);
+        const result = inspectLocalAttachment(uri, { allowedRoots: config.attachmentRoots ?? [] });
         audit.record?.({ actor: 'user', action: 'attachment.inspect', targetType: 'attachment', targetId: result.uri, detail: { bytes: result.bytes, sha256: result.sha256 } });
         return result;
       },

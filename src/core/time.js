@@ -14,24 +14,11 @@ export function toMs(value, fallback = NaN) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-export function isValidIso(value) {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value));
-}
-
 export function daysBetween(from, to = Date.now()) {
   const a = toMs(from);
   const b = toMs(to);
   if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   return Math.max(0, (b - a) / DAY_MS);
-}
-
-export function hoursBetween(from, to = Date.now()) {
-  return daysBetween(from, to) * 24;
-}
-
-export function addDays(value, days) {
-  const ms = toMs(value, Date.now());
-  return new Date(ms + Number(days) * DAY_MS).toISOString();
 }
 
 export function clamp(value, min, max) {
@@ -42,11 +29,6 @@ export function clamp(value, min, max) {
 
 export function clamp01(value) {
   return clamp(value, 0, 1);
-}
-
-export function isFresh(timestamp, ttlMs, now = Date.now()) {
-  const ms = toMs(timestamp);
-  return Number.isFinite(ms) && now - ms <= ttlMs;
 }
 
 /** ISO timestamp truncated to a stable bucket, used for cache keys. */

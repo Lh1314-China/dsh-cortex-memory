@@ -67,7 +67,17 @@ export function createWorkingStore(db) {
   }
 
   function add({ scopeId = 'global', kind = 'focus', lane = null, text, priority = 0.5, pinned = false, sourceTraceId = null, ttlMs = null, at = Date.now(), dedupe = true } = {}) {
-    const value = String(text ?? '').trim();
+    // 2026-12-11 B 组（淬审查 P1）：工作记忆是常驻提示词段，一条带换行的 text
+    // 就能伪造出看起来像「新规则」的下一行。这里压平换行（不拒绝正常用法），
+    // 超长做软截断并留下可见的「…」——截断本身也不能是静默的。
+    const MAX_WORKING_CHARS = 1200;
+    const flattened = String(text ?? '')
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const value = flattened.length > MAX_WORKING_CHARS
+      ? `${flattened.slice(0, MAX_WORKING_CHARS - 1)}…`
+      : flattened;
     if (!value) throw new Error('working item text is required');
     const laneName = resolveLane(lane, kind, value);
     const now = nowIso(at);

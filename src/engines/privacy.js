@@ -99,21 +99,40 @@ export function createPrivacyEngine({ db, traces, events, audit = null } = {}) {
       db.prepare('DELETE FROM traces_fts_index WHERE trace_id IN (SELECT id FROM traces WHERE scope_id = ?)').run(scopeId);
       db.prepare('DELETE FROM embeddings WHERE trace_id IN (SELECT id FROM traces WHERE scope_id = ?)').run(scopeId);
       db.prepare('DELETE FROM memory_links WHERE scope_id = ?').run(scopeId);
+      // 2026-12-11 C 组（淬审查 P1）：以前逐表 catch 吞错、计数又是删除前统计的 →
+      // 「删了一半」也照样回「已删 N 条」。现在把非预期失败收集起来，交给调用方说清楚。
+      // 「no such table」是旧 schema 的预期情况，不算失败（否则每次升级都误报）。
+      const failed = [];
+      const removeFrom = (table) => {
+        try {
+          db.prepare(`DELETE FROM ${table} WHERE scope_id = ?`).run(scopeId);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!/no such table/i.test(message)) failed.push({ table, error: message });
+        }
+      };
       for (const table of ['feedback', 'appraisals', 'emotion_events', 'working_items', 'goals', 'summaries', 'facts', 'edges', 'entities', 'identity_versions', 'relationships', 'intentions', 'growth_metrics', 'disputes', 'skills', 'jobs', 'diary_entries', 'dreams', 'sleep_runs', 'traces']) {
-        try { db.prepare(`DELETE FROM ${table} WHERE scope_id = ?`).run(scopeId); } catch { /* table may not exist in an older schema */ }
+        removeFrom(table);
       }
-      try { db.prepare('DELETE FROM affect_targets WHERE scope_id = ?').run(scopeId); } catch { /* optional */ }
-      try { db.prepare('DELETE FROM self_state WHERE scope_id = ?').run(scopeId); } catch { /* optional */ }
+      removeFrom('affect_targets');
+      removeFrom('self_state');
       audit?.record?.({
         actor,
         action: 'privacy.delete-scope',
         targetType: 'scope',
         targetId: scopeId,
-        detail: { reason, counts },
+        detail: { reason, counts, failed },
       });
-      return counts;
+      return { counts, failed };
     });
-    return { scopeId, removed: true, counts: result };
+    return {
+      scopeId,
+      // removed 表示「这次请求执行完了」；是否真的删干净看 partial。
+      removed: true,
+      partial: result.failed.length > 0,
+      failed: result.failed,
+      counts: result.counts,
+    };
   }
 
   return { forget, archiveTrace, deleteTrace, deleteScope };

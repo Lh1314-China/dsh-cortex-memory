@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { isIP } from 'node:net';
 import { pruneBackups } from '../guardian/rotation.js';
+import { publicErrorText } from '../core/errors.js';
 import { validateWrite, validateFeedback, validateForget, validateSearch, requireString } from './validate.js';
 
 export const API_BASE = '/api/cortex';
@@ -222,7 +223,8 @@ export function createApiHandler({ cortex, logger = null, getExtractor = null } 
         return sendJson(response, 404, { ok: false, error: 'not found' });
       } catch (error) {
         logger?.warn?.(`cortex api GET failed: ${error instanceof Error ? error.message : String(error)}`);
-        return sendJson(response, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+        // 2026-12-11：对外错误文本去掉绝对路径（内部日志保持原样）。
+        return sendJson(response, 500, { ok: false, error: publicErrorText(error) });
       }
     }
 
@@ -355,7 +357,9 @@ export function createApiHandler({ cortex, logger = null, getExtractor = null } 
       }
       if (route === '/guard/backup') {
         if (body.file && !guardPathAllowed(cortex, body.file)) return sendJson(response, 403, { ok: false, error: 'guard path outside dataRoot' });
-        return sendJson(response, 200, { ok: true, data: cortex.guardian.backup(body.file) });
+        const result = cortex.guardian.backup(body.file);
+        if (result.refused) return sendJson(response, 409, { ok: false, error: result.refused, message: result.message ?? null });
+        return sendJson(response, 200, { ok: true, data: result });
       }
       if (route === '/guard/repair') {
         return sendJson(response, 200, { ok: true, data: cortex.guardian.repairFts() });
@@ -453,7 +457,7 @@ export function createApiHandler({ cortex, logger = null, getExtractor = null } 
           const result = cortex.attachments.inspect({ uri: requireString(body.uri, 'uri', { max: 2000 }) });
           return sendJson(response, 200, { ok: true, data: result });
         } catch (error) {
-          return sendJson(response, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+          return sendJson(response, 400, { ok: false, error: publicErrorText(error) });
         }
       }
       if (route === '/models') {
@@ -618,7 +622,9 @@ export function createApiHandler({ cortex, logger = null, getExtractor = null } 
       return sendJson(response, 404, { ok: false, error: 'not found' });
     } catch (error) {
       logger?.warn?.(`cortex api POST failed: ${error instanceof Error ? error.message : String(error)}`);
-      return sendJson(response, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      // 2026-12-11（第二轮复审 P2）：POST 侧才是「带着路径干活」的那一半，
+      // 错误文本同样过脱敏；内部日志保持原文。
+      return sendJson(response, 400, { ok: false, error: publicErrorText(error) });
     }
   }
 

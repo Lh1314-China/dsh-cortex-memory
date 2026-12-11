@@ -80,6 +80,14 @@ const AUTHOR_WEIGHT = Object.freeze({
   derived: 0.85,
 });
 
+/**
+ * 2026-12-11（③ 事故夹具 case-01 抓到）：回声室。
+ * 模型读回原话后写一条转述（authorKind=self，权重 1.15），会压过用户原话（captured 1.0）。
+ * 反思类降一档：仍然召回、仍然注入，只是不许排在一手原话前面。
+ * 0.85 × 1.15 = 0.9775 < 1.0 —— 刚好不越线，也不把反思打到看不见。
+ */
+const REFLECTION_WEIGHT = 0.85;
+
 function candidateFromTrace(trace, fusion, intent, now, decay, weights = null, queryTokens = null, inhibition = null, expandTokens = null, expandMatchFactor = 0.5) {
   const recency = retrievability(trace.stability, daysBetween(trace.lastAccessAt || trace.recordedAt, now), decay);
   const access = Math.log1p(Number(trace.accessCount) || 0) / Math.log1p(50);
@@ -95,13 +103,14 @@ function candidateFromTrace(trace, fusion, intent, now, decay, weights = null, q
   const expandMatch = expandTokens && expandTokens.size > 0 ? queryCoverage(expandTokens, textTokens) : 0;
   const effectiveMatch = Math.max(match, expandMatch * expandMatchFactor);
   const authorBoost = AUTHOR_WEIGHT[String(trace.authorKind ?? 'captured')] ?? 1;
+  const reflectionFactor = trace.kind === 'reflection' ? REFLECTION_WEIGHT : 1;
   const utility = (w.fusion * fusionScore
     + w.importance * Number(trace.importance || 0)
     + w.recency * recency
     + w.confidence * Number(trace.confidence || 0)
     + w.access * access
     + w.match * effectiveMatch
-    + w.exact * (match >= 0.999 ? 1 : 0)) * (inhibition ? competingFactor(trace.metadata, now, inhibition) : 1) * authorBoost;
+    + w.exact * (match >= 0.999 ? 1 : 0)) * (inhibition ? competingFactor(trace.metadata, now, inhibition) : 1) * authorBoost * reflectionFactor;
   // 2026-12-05 助手：原来 snippet(trace) 在同一个返回对象里算两次（snippet 和 cost）
   const snip = snippet(trace);
   return {
@@ -561,6 +570,12 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
       // 线上 `protected===1` 就永远是假（手搭 item 的测试才没抓到）。
       protected: Number(item.trace?.protected ?? 0),
       retired: item.retired === true,
+      // 2026-12-11（⑧）：原话透传给渲染层；没有就是 null，别编。
+      quote: typeof item.trace?.metadata?.quote === 'string' ? item.trace.metadata.quote : null,
+      // 写入时扫描到「像指令的外部文本」→ 渲染层加标记，提醒模型只当数据。
+      injection: item.trace?.metadata?.injection === true,
+      // 2026-12-11（⑧）：落笔时解析出的时间窗口（指的是什么时候），没有就是 null。
+      temporal: item.trace?.metadata?.temporal ?? null,
       why: item.sources.map((source) => `${source.name}#${source.rank}`).join(','),
       attachments: item.attachments ?? 0,
     }));
@@ -597,13 +612,17 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
     const linearPool = wantLinear ? Math.max(limit, defaults.linearRerankPool) : limit;
     const fetchLimit = Math.max(deepLimit, linearPool);
     let vectorHits = [];
+    // 2026-12-11 C 组（淬审查 P1）：向量召回整体失败以前被吞成「0 条向量候选」，
+    // 调用方只能看到 vector 计数为 0，分不清「没有命中」和「检索崩了」。
+    let vectorError = null;
     try {
       vectorHits = await vector.searchAsync(query, {
         scopeId: options.scopeId ?? 'global',
         limit: Math.max(fetchLimit * 3, 20),
         includeArchived: options.includeArchived === true,
       });
-    } catch {
+    } catch (error) {
+      vectorError = error instanceof Error ? error.message : String(error);
       vectorHits = [];
     }
     const base = search(query, {
@@ -612,6 +631,9 @@ export function createRetrievalEngine({ traces, facts = null, graph = null, vect
       ...(useRerank ? { limit: deepLimit } : {}),
       vectorHits,
     });
+    if (base?.trace) {
+      base.trace.vector = vectorError ? { ok: false, error: vectorError } : { ok: true };
+    }
     if (!useRerank) return base;
     try {
       // 只把 snippet 交给重排器，避免把完整正文（可能含敏感内容）发到外部服务。

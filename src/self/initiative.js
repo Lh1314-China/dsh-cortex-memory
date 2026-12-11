@@ -1,10 +1,6 @@
 import { clamp, nowIso } from '../core/time.js';
 import { makeId } from '../core/ids.js';
 
-export const INTENTION_KINDS = Object.freeze([
-  'recall', 'question', 'consolidate', 'express', 'propose', 'external',
-]);
-
 export const DEFAULT_INITIATIVE_POLICY = Object.freeze({
   maxPerHour: 3,
   maxPerTurn: 2,

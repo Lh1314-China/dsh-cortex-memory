@@ -166,6 +166,7 @@ function buildOneclick(pack) {
   .\\install.ps1 -DryRun           只看将做什么，不改任何文件
   .\\install.ps1 -Upgrade          已装过时备份后覆盖安装
   .\\install.ps1 -SkipExtractor    不装 dsh-cortex-extractors
+  .\\install.ps1 -WithSuite        可选：一并从 npm 装 agency + extractors + powang
   .\\install.ps1 -Profile <name>   目标 profile，默认 desktop
 
 可选引擎（语义召回更好，非必需）

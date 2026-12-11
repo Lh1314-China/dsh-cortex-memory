@@ -2,6 +2,7 @@ import { hashText } from '../core/ids.js';
 import { clamp, nowIso } from '../core/time.js';
 import { estimateTokens } from '../memory/tokenizer.js';
 import { initialStability, dsrTypeForKind } from '../memory/dsr.js';
+import { parseTemporal } from '../memory/temporal.js';
 import { CortexError, ERROR_CODES } from '../core/errors.js';
 import { scanText } from '../guardian/scanner.js';
 
@@ -235,6 +236,14 @@ export function createEncodeEngine({
       metadata.pending = true;
       metadata.pendingSince = recordedAt;
     }
+    // 2026-12-11（淬审查 P1 尾注）：注入扫描的结论以前只写进审计，召回时完全看不到。
+    // 记到 metadata 上，渲染层据此加「含可疑指令」标记 —— 不当指令执行，但要说出来。
+    if (scanned.hasInjection || metadata.quoteInjection === true) metadata.injection = true;
+    // 2026-12-11（⑧ 落笔时的时空状语）：parseTemporal 早就写好、也测过，但一直没接线 ——
+    // 于是记忆里只有「什么时候记的」，没有「说的是什么时候」。写入时把时间窗口存下来，
+    // 召回层之后可以据此显示/过滤。解析不出来就不存，不编。
+    const temporal = parseTemporal(String(input.text ?? input.content ?? ''), now);
+    if (temporal) metadata.temporal = temporal;
     const stability = Number.isFinite(input.stability)
       ? input.stability
       : (useInitialStability
@@ -298,15 +307,29 @@ export function createEncodeEngine({
       });
     }
 
+    // 2026-12-11 C 组（淬审查 P1）：向量写失败以前被静默吞掉——写入返回成功，
+    // 语义检索却永远找不到这条。现在把状态带回返回值并记进审计；写入本身仍然不失败
+    // （向量是可选的，不该阻断记忆落库），但「没进去」必须看得见。
+    let vectorStatus = 'off';
+    let vectorError = null;
     if (vector) {
       try {
         vector.upsert(trace.id, `${trace.title ?? ''} ${trace.content ?? ''} ${trace.summary ?? ''}`);
-      } catch {
-        /* vector indexing is optional and must never fail the write */
+        vectorStatus = 'ok';
+      } catch (error) {
+        vectorStatus = 'failed';
+        vectorError = error instanceof Error ? error.message : String(error);
+        audit?.record?.({
+          actor: 'system',
+          action: 'vector.upsert-failed',
+          targetType: 'trace',
+          targetId: trace.id,
+          detail: { error: vectorError },
+        });
       }
     }
 
-    return { skipped: false, event, trace, facts: resolvedFacts, edgeCandidates, compression, score: scored, truncated };
+    return { skipped: false, event, trace, facts: resolvedFacts, edgeCandidates, compression, score: scored, truncated, vector: vectorStatus, vectorError };
   }
 
   return { encode, scoreTraceText, compressionValue };

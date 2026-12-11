@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   做四件事：找到 DSH CLI、校验 tgz 的 SHA256、备份 profile、装公开包。
-  不下载任何东西，不联网，不需要管理员权限。
+  默认不联网、不需要管理员权限；只有显式给 -WithSuite 时才会从 npm 拉三个可选包。
 
 .PARAMETER Profile
   目标 DSH profile 名，默认 desktop。
@@ -17,7 +17,11 @@
   已装过公开包时，先备份 profile 再覆盖安装。
 
 .PARAMETER SkipExtractor
-  只装主包 dsh-cortex-memory，不装提取器 dsh-cortex-extractors。
+  只装主包 dsh-cortex-memory，不装提取器 dsh-cortex-extractors（suite 里也会跳过它）。
+
+.PARAMETER WithSuite
+  可选：一并从 npm 安装 dsh-cortex-agency + dsh-cortex-extractors + dsh-powang。
+  默认关；已装的包不会在未给 -Upgrade 时被覆盖。这是唯一会联网的开关。
 
 .PARAMETER Tgz
   显式指定 tgz 路径；不给则在脚本同目录找 dsh-cortex-memory-*.tgz。
@@ -31,6 +35,9 @@ param(
   [switch]$DryRun,
   [switch]$Upgrade,
   [switch]$SkipExtractor,
+  # 2026-12-11：可选下载整套——agency + extractors + powang 从 npm 装。
+  # 默认关；显式给 -WithSuite 才会联网拉取。只装缺失的，不覆盖已有版本（配合 -Upgrade 才刷新）。
+  [switch]$WithSuite,
   [string]$Tgz = ''
 )
 
@@ -150,18 +157,30 @@ if (Test-Path $manifest) {
         $pkg = Get-Content $manifest -Raw | ConvertFrom-Json
         $deps = $pkg.dependencies
         if ($deps) {
-            if ($deps.PSObject.Properties.Name -contains 'dsh-cortex-memory') {
-                $installed = $deps.'dsh-cortex-memory'
+            # 发布名是 dsh-cortex-memory；开发环境的 link 依赖常写成 dsh-cortex。
+            # 两个都认，免得「已装」被判成 fresh，然后在 -Upgrade 缺省时覆盖。
+            foreach ($depKey in @('dsh-cortex-memory', 'dsh-cortex')) {
+                if ($deps.PSObject.Properties.Name -contains $depKey) {
+                    $installed = "$depKey ($($deps.$depKey))"
+                    break
+                }
             }
             $extractorInstalled = $deps.PSObject.Properties.Name -contains 'dsh-cortex-extractors'
         }
     } catch { Warn "could not read $manifest" }
 }
+$skipMain = $false
 if ($installed) {
     Ok "dsh-cortex-memory is already installed ($installed)"
     if (-not $Upgrade) {
-        Warn 're-run with -Upgrade to replace it (profile is backed up first)'
-        if (-not $DryRun) { exit 0 }
+        if ($WithSuite) {
+            # 第二轮复审指出的洞：原来这里直接 exit 0，-WithSuite 会被静默跳过。
+            Warn 'main package already installed - only the suite will be processed (-Upgrade to refresh the main package)'
+            $skipMain = $true
+        } else {
+            Warn 're-run with -Upgrade to replace it (profile is backed up first)'
+            if (-not $DryRun) { exit 0 }
+        }
     }
 } else {
     Ok 'fresh install'
@@ -169,10 +188,18 @@ if ($installed) {
 
 # ------------------------------------------------------------- 6. 安装
 Step 6 'install'
-$targets = @($Tgz)
-if ($extractorTgz -and -not $SkipExtractor) { $targets += $extractorTgz }
-elseif (-not $SkipExtractor) { Warn 'extractor tarball not found - installing the main package only' }
-else { Say '    skip  dsh-cortex-extractors (-SkipExtractor)' }
+$targets = @()
+if (-not $skipMain) { $targets += $Tgz }
+if ($WithSuite) {
+    Say '    suite mode: the extractor is handled in step 6b (unless -SkipExtractor)'
+} elseif ($extractorTgz -and -not $SkipExtractor) {
+    $targets += $extractorTgz
+} elseif (-not $SkipExtractor) {
+    Warn 'extractor tarball not found - installing the main package only'
+} else {
+    Say '    skip  dsh-cortex-extractors (-SkipExtractor)'
+}
+if ($targets.Count -eq 0) { Say '    nothing to install in this step' }
 
 foreach ($t in $targets) {
     $cmdline = "`"$dshCmd`" plugin --profile $Profile add `"$t`""
@@ -180,6 +207,45 @@ foreach ($t in $targets) {
     & $dshCmd plugin --profile $Profile add $t
     if ($LASTEXITCODE -ne 0) { Err "dsh plugin add failed for $([IO.Path]::GetFileName($t))"; exit 1 }
     Ok "installed $([IO.Path]::GetFileName($t))"
+}
+
+# --------------------------------------------- 6b. 可选：整套（默认不装）
+if ($WithSuite) {
+    Step 6b 'optional suite: agency + extractors + powang'
+    $suite = @('dsh-cortex-agency', 'dsh-cortex-extractors', 'dsh-powang')
+    # 2026-12-11（砚复审 P2-⑥）：一键包里带着提取器 tgz（装它时过了 SHA256），
+    # suite 走 npm 时把版本钉到包内那份，别让 npm latest 悄悄绕过包内校验。
+    if ($extractorTgz) {
+        $m = [regex]::Match([IO.Path]::GetFileName($extractorTgz), 'dsh-cortex-extractors-([0-9]+\.[0-9]+\.[0-9]+)\.tgz')
+        if ($m.Success) {
+            $pin = "dsh-cortex-extractors@$($m.Groups[1].Value)"
+            $suite = @($suite | ForEach-Object { if ($_ -eq 'dsh-cortex-extractors') { $pin } else { $_ } })
+            Say "    pin   $pin (matches the tarball in this package)"
+        }
+    }
+    # -SkipExtractor 与 suite 不能打架：明确跳过提取器（含钉版本后的写法）。
+    if ($SkipExtractor) { $suite = @($suite | Where-Object { $_ -notlike 'dsh-cortex-extractors*' }) }
+    foreach ($pkgName in $suite) {
+        $depKey = ($pkgName -split '@')[0]
+        $already = $false
+        if (Test-Path $manifest) {
+            try {
+                $depsNow = (Get-Content $manifest -Raw | ConvertFrom-Json).dependencies
+                if ($depsNow -and ($depsNow.PSObject.Properties.Name -contains $depKey)) { $already = $true }
+            } catch { }
+        }
+        if ($already -and -not $Upgrade) {
+            Say "    skip  $pkgName (already installed; -Upgrade to refresh)"
+            continue
+        }
+        $cmdline = "`"$dshCmd`" plugin --profile $Profile add $pkgName"
+        if ($DryRun) { Ok "would run: $cmdline"; continue }
+        & $dshCmd plugin --profile $Profile add $pkgName
+        if ($LASTEXITCODE -ne 0) { Err "dsh plugin add failed for $pkgName (suite)"; continue }
+        Ok "installed $pkgName"
+    }
+} else {
+    Say '    skip  suite (agency/extractors/powang) - add -WithSuite to include them'
 }
 
 # -------------------------------------------------------- 7. 可选引擎检查

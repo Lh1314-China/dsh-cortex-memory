@@ -3,22 +3,6 @@ import path from 'node:path';
 
 const FILE = 'model-config.json';
 
-export const DEFAULT_MODEL_CONFIG = Object.freeze({
-  embedding: Object.freeze({
-    mode: 'hash',
-    baseUrl: '',
-    model: '',
-    dim: 0,
-    apiKey: '',
-  }),
-  rerank: Object.freeze({
-    enabled: false,
-    baseUrl: '',
-    model: '',
-    apiKey: '',
-  }),
-});
-
 export const LOCAL_PRESET = Object.freeze({
   mode: 'local',
   baseUrl: 'http://127.0.0.1:11434/v1',
@@ -41,13 +25,24 @@ function clean(value) {
   return String(value ?? '').trim();
 }
 
+// 2026-12-11 C 组（淬审查 P1）：读取失败不再无声降级（BOM/手改坏/权限 → hash embedder）。
+// 行为不变：失败仍然退回默认配置；但错误要能从 /health 看见。
+let modelConfigLastError = null;
+export function modelConfigReadError() {
+  return modelConfigLastError;
+}
+
 export function readModelConfig(dataRoot) {
   try {
     // Windows PowerShell's `Set-Content -Encoding utf8` writes a BOM.
     // JSON.parse rejects it, which would silently downgrade to hash embeddings.
     const parsed = JSON.parse(fs.readFileSync(modelConfigPath(dataRoot), 'utf8').replace(/^\uFEFF/, ''));
+    modelConfigLastError = null;
     return normalizeModelConfig(parsed);
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // ENOENT = 还没配过模型，属于正常状态；其它（BOM、权限、JSON 坏）必须能看见。
+    modelConfigLastError = /ENOENT/.test(message) ? null : { file: modelConfigPath(dataRoot), error: message };
     return normalizeModelConfig({});
   }
 }

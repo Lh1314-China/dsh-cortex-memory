@@ -15,6 +15,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   promptBudget: 2400,
   readOnlyScopes: Object.freeze([]),
   scopeWriteGrants: Object.freeze([]),
+  // 2026-12-11（A 组，淬审查 P1）：附件检查/提取的目录白名单。
+  // 空数组 = 不限制（默认，保持原行为）；填了就只认这些目录。
+  attachmentRoots: Object.freeze([]),
   identityBudget: 400,
   // 2026-11-29：fit 修好单位后 800 是「真 800 token」，工作记忆会独吞并挤掉尾注/意图。
   // 收到 700，留出后段的份额（实测总注入 ~1530/1600）。
@@ -155,6 +158,10 @@ export function normalizeConfig(raw = {}) {
     }),
     readOnlyScopes: Object.freeze(Array.isArray(input.readOnlyScopes)
       ? [...new Set(input.readOnlyScopes.filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim()).slice(0, 100))]
+      : []),
+    // 2026-12-11（A 组）：附件白名单也是字符串数组，最多 50 条，去空白、去重。
+    attachmentRoots: Object.freeze(Array.isArray(input.attachmentRoots)
+      ? [...new Set(input.attachmentRoots.filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim()).slice(0, 50))]
       : []),
     scopeWriteGrants: Object.freeze((() => {
       if (!Array.isArray(input.scopeWriteGrants)) return [];

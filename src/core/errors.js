@@ -34,3 +34,12 @@ export function toPublicError(value) {
     details: error.details ?? null,
   };
 }
+
+// 2026-12-11（第 7 轮「写了没接线」排查）：绝对路径是「精准打路径」的前置情报，
+// 不该出现在 HTTP 错误体里。这条只用于对外的错误文本，内部日志保持原样。
+const ABSOLUTE_PATH = /(?:[A-Za-z]:\\[^\s"'<>]+)|(?:\/(?:Users|home|root|var|opt)\/[^\s"'<>]+)/g;
+
+export function publicErrorText(value) {
+  const error = asError(value);
+  return String(error.message ?? error).replace(ABSOLUTE_PATH, '<local-path>');
+}

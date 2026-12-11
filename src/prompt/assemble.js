@@ -1,5 +1,6 @@
 import { estimateTokens, truncate } from '../memory/tokenizer.js';
 import { deriveLane } from '../self/working.js';
+import { flattenInline } from './inline.js';
 
 function section(title, body) {
   return body ? { title, text: `## ${title}\n${body}` } : null;
@@ -102,7 +103,9 @@ export function assembleSystemPrompt(cortex, { budgetTokens = 1800, recall = '' 
   const laneItems = { self: [], work: [], life: [] };
   for (const item of snapshot.working ?? []) laneItems[laneOf(item)].push(item);
   const renderLane = (items) => (items.length
-    ? items.map((item) => `- ${item.pinned ? '[pin] ' : ''}${item.text}`).join('\n')
+    // 旧行（写入前就没压平过）也在渲染时压成单行：注入段里不允许出现「看起来像新规则」的行。
+    // 2026-12-11（砚复审建议）：压平规则统一到 prompt/inline.js，不再各处各写一份。
+    ? items.map((item) => `- ${item.pinned ? '[pin] ' : ''}${flattenInline(item.text)}`).join('\n')
     : '');
   // 工程模式是 runtime 开关（cortex_design），config.selfDesign.mode 只做兜底。
   // 不能写 ||：profile 里 selfDesign.mode: true 会让 cortex_design off 关不掉工程道。
@@ -138,15 +141,18 @@ export function assembleSystemPrompt(cortex, { budgetTokens = 1800, recall = '' 
     ? `${playbook.text}${playbook.omitted ? `\n（另有 ${playbook.omitted} 条准则因预算省略）` : ''}`
     : '';
   const sections = [
+    // 2026-12-11（⑥ 前缀缓存友好，实测后改序）：
+    // 原来「当前自我状态」排第二，情绪一变，后面的工作准则/关系/技能全被顶掉 ——
+    // 只改情绪时稳定前缀只有 54.6%。改成稳定段在前、易变段在后：
+    // 自我叙事/工作准则/关系/技能（几乎不变）→ 自我状态/工作记忆/目标/意图（每轮可能变）→ 召回块。
     section('自我叙事（长期）', identityText),
-    section('当前自我状态', selfText),
     section('工作准则（L1.5，可过期）', playbookText),
+    section('关系模型', relationships),
+    section('技能（可复用做法）', skills),
+    section('当前自我状态', selfText),
     section('工作记忆（自己）', workingSelf),
     section('工作记忆（生活）', workingLife),
-    // 2026-12-04：工程道放最后——技能/关系/意图比工程待办更该先占预算。
     section('当前目标', goals),
-    section('技能（可复用做法）', skills),
-    section('关系模型', relationships),
     section('待处理意图', intentions),
     designMode ? section('工作记忆（工程）', workingWork) : null,
     recall ? { title: '召回块', text: recall } : null,

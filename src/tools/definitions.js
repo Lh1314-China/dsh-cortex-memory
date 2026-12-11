@@ -767,6 +767,7 @@ export function createToolDefinitions(service) {
         if (args.action === 'backup') {
           if (args.file && !guardPathAllowed(service, args.file)) return { text: '未执行：备份路径在 dataRoot 外。' };
           const result = service.guardian.backup(args.file);
+          if (result.refused) return { text: `未执行：${result.message ?? result.refused}` };
           return { text: `备份完成：${result.path}（${result.bytes} B）` };
         }
         if (args.action === 'validate') {
@@ -917,7 +918,13 @@ export function createToolDefinitions(service) {
         if (!result.facts.length) return { text: `在 ${result.at} 没有「${args.subject}」的${result.mode}事实${result.reason ? `（${result.reason}）` : ''}。` };
         const lines = [`主体：${result.subject} · 口径：${result.mode} · 时间：${result.at}`];
         for (const fact of result.facts) {
-          lines.push(`- [${fact.status}] ${fact.predicate} → ${fact.object ?? '—'} · 有效 ${fact.validFrom ?? '?'} → ${fact.validTo ?? '现在'} · 置信 ${fact.confidence}`);
+          // 2026-12-11（② 过期标注）：原始日期不给结论，这里把「已经过期」「有争议」直接说出来。
+          const marks = [];
+          if (fact.status === 'disputed') marks.push('有争议，未定');
+          const validTo = Date.parse(fact.validTo ?? '');
+          if (Number.isFinite(validTo) && validTo < Date.now()) marks.push('已过期');
+          const mark = marks.length ? ` 〔${marks.join('；')}〕` : '';
+          lines.push(`- [${fact.status}] ${fact.predicate} → ${fact.object ?? '—'} · 有效 ${fact.validFrom ?? '?'} → ${fact.validTo ?? '现在'} · 置信 ${fact.confidence}${mark}`);
         }
         return { text: lines.join('\n') };
       },
@@ -1109,6 +1116,7 @@ export function createToolDefinitions(service) {
         required: ['text'],
         properties: {
           text: { type: 'string' },
+          quote: { type: 'string', description: '原话（逐字引用）。给了它就单独保存，召回时以「」原样显示，不会被摘要冒充。' },
           kind: { type: 'string', description: 'observation / utterance / decision / promise / preference / reflection' },
           importance: { type: 'number' },
           confidence: { type: 'number' },
@@ -1157,6 +1165,7 @@ export function createToolDefinitions(service) {
       async execute(args = {}) {
         const result = service.write({
           text: args.text,
+          quote: args.quote,
           kind: args.kind,
           importance: args.importance,
           confidence: args.confidence,

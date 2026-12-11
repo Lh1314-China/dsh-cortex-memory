@@ -200,13 +200,6 @@ export function getMeta(db, key) {
   return row?.value ?? null;
 }
 
-export function setMeta(db, key, value) {
-  db.prepare(`
-    INSERT INTO meta(key, value, updated_at) VALUES (?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-  `).run(key, String(value), nowIso());
-}
-
 export function integrityCheck(db) {
   const row = db.prepare('PRAGMA integrity_check').get();
   return row?.integrity_check ?? 'unknown';
@@ -224,14 +217,4 @@ export function backup(db, target) {
 
 export function closeDatabase(db) {
   try { db.close(); } catch { /* closing is best-effort */ }
-}
-
-export function withDatabase(rawConfig, fn) {
-  const { db, config } = openDatabase(rawConfig);
-  try {
-    migrate(db);
-    return fn(db, config);
-  } finally {
-    closeDatabase(db);
-  }
 }
