@@ -1,5 +1,9 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-cortex',
+  // 这个 id 必须等于 package.json 的 name（DSH 的 Client module loader 按包名找模块）。
+  // 0.5.x 一直写成 'dsh-cortex'（那是 profile 里的别名/旧目录名），而包名是
+  // dsh-cortex-memory —— 于是模块注册在 dsh-cortex 名下、loader 去要 dsh-cortex-memory，
+  // 拿不到：host 正常、client 静默不加载，侧栏图标和面板一起消失（2026-12-12 定位）。
+  id: 'dsh-cortex-memory',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -2767,7 +2771,7 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
       const { data, error, busy, reload } = useEndpoint(`/cost?action=report&days=${days}`);
       const buckets = Array.isArray(data?.byDay) ? data.byDay : [];
       const purposes = Array.isArray(data?.byPurpose) ? data.byPurpose : [];
-      // 大数字/柱状图/占比只算宿主真值；估算值永远单独报，不混进来（砚审 0.5.6 第④条）。
+      // 大数字/柱状图/占比只算宿主真值；估算值永远单独报，不混进来（review 0.5.6 第④条）。
       const truthOf = (item) => Number(item?.totalTokens ?? 0);
       const estOf = (item) => Number(item?.estimatedTokens ?? 0);
       const fmt = (value) => {
@@ -2990,12 +2994,37 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
     }
 
     return {
-      inject: ['slots', 'locale'],
+      // 只声明 slots：locale 缺失时也要让面板入口出现（2026-12-12 侧栏消失事故）。
+      inject: ['slots'],
       apply(ctx) {
+        // 1) 先注册面板入口。装饰（locale / style）失败绝不能把入口一起带走。
+        const slots = (typeof ctx.get === 'function' ? ctx.get('slots') : undefined) || ctx.slots;
+        if (slots) {
+          slots.inject('sidebar.panellist', () => slots.register({
+            name: 'sidebar.panellist',
+            id: 'cortex',
+            order: 9,
+            label: () => {
+              try { return ctx.locale?.bind?.(NS)('navLabel') ?? '记忆'; } catch { return '记忆'; }
+            },
+          }, (owner) => h(Icon, { size: owner?.size ?? 18, active: owner?.active === true })));
+
+          slots.inject('main', () => slots.register({
+            name: 'main',
+            key: 'cortex',
+          }, () => h(Panel, { ctx })));
+        }
+
+        // 2) 装饰：字典与样式。任何一步失败都只影响显示文案，不影响入口。
         ctx.effect(() => {
-          const zh = ctx.locale.register(NS, 'zh', DICT.zh);
-          const en = ctx.locale.register(NS, 'en', DICT.en);
-          return () => { en(); zh(); };
+          try {
+            if (!ctx.locale?.register) return () => {};
+            const zh = ctx.locale.register(NS, 'zh', DICT.zh);
+            const en = ctx.locale.register(NS, 'en', DICT.en);
+            return () => { en(); zh(); };
+          } catch {
+            return () => {};
+          }
         }, 'cortex: locale');
 
         ctx.effect(() => {
@@ -3005,18 +3034,6 @@ button.cortex-badge:disabled{cursor:not-allowed;opacity:.55}
           document.head.appendChild(style);
           return () => style.remove();
         }, 'cortex: style');
-
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-          name: 'sidebar.panellist',
-          id: 'cortex',
-          order: 9,
-          label: () => ctx.locale.bind(NS)('navLabel'),
-        }, (owner) => h(Icon, { size: owner?.size ?? 18, active: owner?.active === true })));
-
-        ctx.slots.inject('main', () => ctx.slots.register({
-          name: 'main',
-          key: 'cortex',
-        }, () => h(Panel, { ctx })));
       },
     };
   },

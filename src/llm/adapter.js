@@ -107,7 +107,7 @@ export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, 
     let finish = null;
     // usage 优先级：finish > chunk。finish.usage 是宿主对整次调用的定论（可能是
     // 累计值），chunk usage 只在 finish 没带 usage 时兜底；两处都在时按字段合并，
-    // 绝不相加——否则账本翻倍（砚审 0.5.6 第①条）。
+    // 绝不相加——否则账本翻倍（review 0.5.6 第①条）。
     let chunkUsage = null;
     let finishUsage = null;
     const costing = costRecorder && costRecorder.enabled !== false ? costRecorder : null;
@@ -116,7 +116,7 @@ export function createLlmAdapter({ ctx = null, llm = null, defaultModel = null, 
       if (!costing) return;
       try {
         // 合并也在 try 内：mergeUsage 虽然只做数值归一化，但 usageFields 会
-        // Number(obj) 一次，带 valueOf 的野对象仍可能抛（砚审 P1-1）。
+        // Number(obj) 一次，带 valueOf 的野对象仍可能抛（review P1-1）。
         const recordedUsage = mergeUsage(finishUsage, chunkUsage);
         costing.record({
           at: Date.now(),

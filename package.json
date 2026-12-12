@@ -1,10 +1,10 @@
 {
   "name": "dsh-cortex-memory",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "description": "Local-first agent memory for DeepSeek Harness: six layers with temporal facts, DSR forgetting and retrieval suppression, self-state, and a single-file SQLite store with no native dependency. 本地优先的分层记忆引擎：情景/语义/程序记忆、时序事实、DSR 遗忘、混合召回、自我状态、反思、守护与受控进化。",
   "type": "module",
   "main": "./index.js",
-  "icon": "./icon.svg",
+  "icon": "./icon.jpg",
   "bin": {
     "dsh-cortex-memory": "./bin/cortex.mjs"
   },
@@ -14,7 +14,7 @@
     "./api/client": "./src/api/client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.jpg"
   },
   "files": [
     "index.js",
@@ -25,12 +25,12 @@
     "bin",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.svg",
     "README.md",
     "examples",
     "LICENSE",
     "CHANGELOG.md",
-    "docs"
+    "docs",
+    "icon.jpg"
   ],
   "engines": {
     "node": ">=24",

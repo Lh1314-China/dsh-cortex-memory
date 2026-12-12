@@ -1,13 +1,13 @@
 /**
  * LLM cost ledger (`llm_cost`). Append-only, read-only for callers.
  *
- * 2026-12-10 T2 约定（涵儿划的硬线）：
+ * 2026-12-10 T2 约定（用户划的硬线）：
  * - tokens 来源必须分开：宿主 stream 给了 usage 才写 input/output/total；
  *   没给就三列全 NULL，source='estimated'，估算值只进 estimated_tokens。
  * - usage 优先级：finish > chunk。finish.usage 是整次调用的定论，chunk 只兜底；
  *   两处都在时按字段合并（mergeUsage），绝不相加——否则账本翻倍。
  * - chunk usage 按**增量**理解：多枚 chunk 会求和。宿主若发的是累计值，
- *   必须走 finish.usage（它会覆盖 chunk），否则账本翻倍（砚审 P1-2）。
+ *   必须走 finish.usage（它会覆盖 chunk），否则账本翻倍（review P1-2）。
  * - 失败的调用也记（ok=0 + error_code），失败成本是看板重点。
  * - 写库失败每个实例只 warn 一次（实例级 flag），绝不影响主调用；失败次数从 health() 读。
  * - enabled=false 时 record() 第一行就返回，一个 INSERT 都不发。
@@ -207,7 +207,7 @@ export function createCostRepository({ db, config = {}, logger = null } = {}) {
         measured ? usage.totalTokens : null,
         measured ? null : Math.max(0, toInt(entry.estimatedTokens) ?? 0),
         toInt(entry.latencyMs),
-        // 缺省视为失败：漏传 ok 的调用方不该把「不知道」记成「成功」（砚审 P1-7）。
+        // 缺省视为失败：漏传 ok 的调用方不该把「不知道」记成「成功」（review P1-7）。
         entry.ok === true || entry.ok === 1 ? 1 : 0,
         entry.errorCode ? String(entry.errorCode).slice(0, 120) : null,
         measured ? 'host' : 'estimated',

@@ -98,6 +98,7 @@ dsh plugin --profile desktop add dsh-cortex-extractors@latest
 .\install.ps1 -Profile desktop     # 指定 profile
 .\install.ps1 -Upgrade             # 已装公开包时备份后覆盖
 .\install.ps1 -SkipExtractor       # 不装提取器
+.\install.ps1 -WithSuite           # 可选：一并装 agency + extractors + powang（从 npm 拉，默认不装）
 ```
 
 ## 外部依赖（可选）
@@ -151,7 +152,7 @@ node bench/e2e.mjs --dataset=longmemeval --path=longmemeval_s.json
 
 - **成本看板只统计本插件自己发出的调用。** `llm_cost` 记的是 cortex 的抽取/摘要/反思等调用，宿主其他插件的模型花费不在这里。0.5.5 起有台账 + `cortex_cost` 工具 + 成本页。
 - **没有 Provider 生态。** embedding / rerank / LLM 是有限几个适配点，不是插件市场。
-- **没有第三方独立复现的端到端基准。** `bench/e2e.mjs` 能跑 LoCoMo / LongMemEval 的**检索层**指标（recall@k / MRR / nDCG，零模型调用、可复现），端到端问答分数需要 API key，由 CI 手动触发产出并公开 JSON。
+- **端到端问答分数：不做。** 这是产品决定，不是能力不足的自谦：LoCoMo / LongMemEval 考的是长对话事实问答，而 cortex 的强项在分层、时序、遗忘与自我状态。把预算花在跑分上，不如花在让它少丢记忆上。本仓库公开的只有**检索层**指标——零模型调用、可复现、任何人能自己跑一遍验证。
 - 技能沉淀链路已经跑通，但真实闭环样本还少。
 
 ## 许可

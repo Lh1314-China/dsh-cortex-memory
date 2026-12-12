@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.9 — 2026-12-12
+
+**面板回来了。**
+
+- 修掉 0.5.x 的一个字符串错误：`client.js` 的模块 id 写成 `dsh-cortex`，而包名是 `dsh-cortex-memory`。DSH 的 Client module loader 按包名找模块，于是 host 一直正常、client 一直静默不加载——侧栏图标和整个面板（含自我/情绪/身份页）在某个版本后一起消失。现在 id 等于包名。
+- 注册顺序改为「先注册面板，再挂字典和样式」，并且 `inject` 只留 `slots`：任何装饰失败都不再带走入口。
+- 侧栏图标换成新图（512×512，`icon.jpg`）。
+- 发布卫生：去个人化称呼（review 者、用户、助手），`icon.svg` 不再进包。
+
 ## 0.5.8 — 2026-12-11
 
 淬（Goose）只读安全复审收口：1 条 P0、两批 P1，外加「软标记体系」与观测补全。全部为软上限——照常写入、照常注入，只是把「这条是什么」说清楚。
@@ -57,9 +66,9 @@
 - **BREAKING（仅内部导入）**：上面 8 个具名导出被删除；仓库内无引用，但仓库外的脚本按名导入会失败。打包发布名与公开 API 未变。
 - 测试：749 通过（+8：P0 三种绕过、quote 扫描、渲染侧守门）。
 
-**第三轮复审（砚）**
+**第三轮复审（review）**
 
-- 砚给 **NO-GO**，主因是 `backup()` 的活库判定用 `===` 比字符串（大小写变体可绕）。该条已在本轮 `4110241` 修掉：realpath + Windows 大小写折叠 + 已存在目标必须通过 `validateBackup`。
+- review 给 **NO-GO**，主因是 `backup()` 的活库判定用 `===` 比字符串（大小写变体可绕）。该条已在本轮 `4110241` 修掉：realpath + Windows 大小写折叠 + 已存在目标必须通过 `validateBackup`。
 - 召回渲染的 `derived` 分支以前只 `trim()`：正文带换行就能在召回块里造出一行假的 `- [L0] …`。压平规则统一收进 `src/prompt/inline.js` 的 `flattenInline()`，标题/正文/原话/工作记忆都走它。
 - `restore()` 补后缀门：恢复目标必须是 `.sqlite/.db/.backup`，不能再把库覆盖到 `model-config.json` 上。
 - 安装器的 suite 失败改为计入 `$script:Failed`（不再只 Warn 后仍 `exit 0`）。
@@ -68,7 +77,7 @@
 
 ## 0.5.7 — 2026-12-11
 
-发布物与文档对齐（砚审三条建议的第一批）。
+发布物与文档对齐（review三条建议的第一批）。
 
 - **一键包是真的了**：`scripts/oneclick/install.cmd` + `install.ps1` + `install-engines.ps1` 进包——找 DSH CLI、校验 SHA256、备份 profile、`-DryRun` / `-Upgrade` / `-SkipExtractor` / `-Profile`；安装器不联网、不装系统组件。
 - **`scripts/release.mjs` 一条命令出全套**：tgz + oneclick.zip + SHA256SUMS，不再手工拼。
@@ -79,7 +88,7 @@
 
 ## 0.5.6 — 2026-12-11
 
-复审收口（砚审 P0 无 GO，三条 P1 一并收掉）。
+复审收口（review P0 无 GO，三条 P1 一并收掉）。
 
 - 记账的 `mergeUsage` 移回 `try` 内：带 `valueOf` 的野 usage 对象也不会把异常抛给 `complete()`（P1-1）
 - 写死 usage 契约：**chunk usage 按增量理解**（多枚求和），累计值必须放 `finish.usage`（它覆盖 chunk）；新增「两枚增量 chunk 求和」测试（P1-2）
