@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.10 — 2026-12-12
+
+- 验证 Publish workflow 的一键包 job（0.5.9 的 tag 那次断在 source folder missing，已修布局探测）。
+- 无功能改动。
 ## 0.5.9 — 2026-12-12
 
 **面板回来了。**
