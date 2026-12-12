@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. 0.5.10). Empty = package.json version. Dispatch runs the one-click job only, into a draft release.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -13,6 +18,7 @@ permissions:
 jobs:
   publish:
     name: npm publish with provenance
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.check.outputs.skip }}
@@ -25,7 +31,6 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Verify tag matches package version
-        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           PKG_VER="$(node -p "require('./package.json').version")"
@@ -60,7 +65,12 @@ jobs:
   oneclick:
     name: attach one-click package to the release
     needs: publish
-    if: startsWith(github.ref, 'refs/tags/') && needs.publish.outputs.skip != 'true'
+    # Tag push: real release. Dispatch: a draft release, so you can exercise this
+    # job without burning a version number or publishing anything.
+    if: |
+      always() &&
+      (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') &&
+      (needs.publish.result != 'failure')
     runs-on: windows-latest
     permissions:
       contents: write
@@ -71,19 +81,32 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $fromInput = "${{ inputs.version }}".Trim()
+          $fromPkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $ver = if ($fromInput) { $fromInput } else { $fromPkg }
+          if ($ver -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "bad version: $ver"
+          }
+          Write-Host "version=$ver"
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
       - name: Build tgz + oneclick zip
         shell: pwsh
         run: |
-          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          node scripts/release.mjs --pkg=cortex --version=$ver --oneclick
+          node scripts/release.mjs --pkg=cortex --version=${{ steps.ver.outputs.version }} --oneclick
 
       - name: Upload assets to the GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $tag = "v$ver"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $isTag = "${{ github.ref }}" -like 'refs/tags/*'
+          if ($isTag) { $tag = "v$ver" } else { $tag = "wfdraft-$ver" }
           $assets = @(
             "release/dsh-cortex-memory-$ver.tgz",
             "release/dsh-cortex-memory-$ver-oneclick.zip"
@@ -91,10 +114,18 @@ jobs:
           foreach ($a in $assets) {
             if (-not (Test-Path $a)) { throw "missing asset: $a" }
           }
-          gh release view $tag 2>$null
+
+          gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "$ver" --notes "See CHANGELOG.md" --verify-tag
+            if ($isTag) {
+              gh release create $tag --title "$ver" --notes "See CHANGELOG.md" --verify-tag
+            } else {
+              # dispatch only: a separate draft tag, so a check run never touches
+              # a real release or a real version number.
+              gh release create $tag --title "$ver (workflow check)" --notes "Draft built by a workflow_dispatch run. Safe to delete." --draft --target "${{ github.sha }}"
+            }
           }
           foreach ($a in $assets) {
             gh release upload $tag $a --clobber
           }
+          gh release view $tag --json isDraft,url --jq '"release: \(.url) draft=\(.isDraft)"'

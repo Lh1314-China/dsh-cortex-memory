@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.11 — 2026-12-12
+
+- **侧栏图标换成新图**：`client.js` 里内嵌的 `ICON_DATA` 还是旧的 SVG，只换 `icon.jpg` 不会动侧栏（那是两套图标）。现在内嵌的是 128×128 JPEG。
+- Publish workflow 支持 `workflow_dispatch` 手跑 oneclick job：带 `version` 输入，产物进一个独立的 draft release（`wfdraft-<ver>`），不烧版本号、不碰正式 tag。
 ## 0.5.10 — 2026-12-12
 
 - 验证 Publish workflow 的一键包 job（0.5.9 的 tag 那次断在 source folder missing，已修布局探测）。
