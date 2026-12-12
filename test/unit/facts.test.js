@@ -21,10 +21,10 @@ test('entities merge aliases and facts revise over time', () => {
     const events = createEventRepository(db);
     const entities = createEntityRepository(db);
     const facts = createFactRepository(db);
-    const owner = entities.upsert({ name: '用户', type: 'person', aliases: ['凌寒'] });
+    const owner = entities.upsert({ name: '用户', type: 'person', aliases: ['林寒'] });
     const merged = entities.upsert({ name: '用户', type: 'person', aliases: ['用户大人'] });
     assert.equal(merged.id, owner.id);
-    assert.deepEqual(merged.aliases.sort(), ['凌寒', '用户大人'].sort());
+    assert.deepEqual(merged.aliases.sort(), ['林寒', '用户大人'].sort());
     const rice = entities.upsert({ name: '米饭', type: 'food' });
     const meal = entities.upsert({ name: '面条', type: 'food' });
     const event = events.append({ kind: 'utterance', payload: { text: '用户喜欢米饭' } });

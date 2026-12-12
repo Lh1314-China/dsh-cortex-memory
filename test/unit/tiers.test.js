@@ -100,10 +100,10 @@ test('召回行带记录日期，没有日期的不带', () => {
 });
 // 2026-12-11（⑧）：有原话就原样引用，摘要不再冒充一手原话。
 test('有原话时原样引用，摘要不冒充', () => {
-  const items = [{ ...item('q1', 0.9, '这是摘要正文。'), quote: '涵儿：我们休息吧。' }];
+  const items = [{ ...item('q1', 0.9, '这是摘要正文。'), quote: '用户：我们休息吧。' }];
   const selection = selectTiers(items, { budgets: { perm: 500, hot: 500, cold: 500 } });
   const row = [...selection.perm, ...selection.hot, ...selection.cold][0];
-  assert.match(row.render, /「涵儿：我们休息吧。」/);
+  assert.match(row.render, /「用户：我们休息吧。」/);
   assert.doesNotMatch(row.render, /这是摘要正文/);
 });
 

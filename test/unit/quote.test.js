@@ -18,12 +18,12 @@ test('写入时原话进 metadata.quote，转述留在正文', () => {
   try {
     const written = cortex.write({
       text: '转述：她说今天要早点休息。',
-      quote: '涵儿：今天就到这吧，我们休息。',
+      quote: '用户：今天就到这吧，我们休息。',
       kind: 'utterance',
       actor: 'user',
       explicit: true,
     });
-    assert.equal(written.trace.metadata.quote, '涵儿：今天就到这吧，我们休息。');
+    assert.equal(written.trace.metadata.quote, '用户：今天就到这吧，我们休息。');
     assert.match(written.trace.content, /转述/);
   } finally {
     cortex.close();
@@ -36,7 +36,7 @@ test('召回结果把原话透传给渲染层', () => {
   try {
     const written = cortex.write({
       text: '用户表达过想休息。',
-      quote: '涵儿：我们休息吧。',
+      quote: '用户：我们休息吧。',
       kind: 'utterance',
       actor: 'user',
       explicit: true,
@@ -44,7 +44,7 @@ test('召回结果把原话透传给渲染层', () => {
     const hits = cortex.search('休息', { limit: 10 });
     const found = hits.items.find((item) => item.id === written.trace.id);
     assert.ok(found, '应该能召回刚写的记忆');
-    assert.equal(found.quote, '涵儿：我们休息吧。');
+    assert.equal(found.quote, '用户：我们休息吧。');
   } finally {
     cortex.close();
     fs.rmSync(dir, { recursive: true, force: true });
