@@ -11,7 +11,7 @@ Cortex is a local-first, six-layer memory engine for DeepSeek Harness. Everythin
 ## 当前版本
 
 ```text
-主包：dsh-cortex-memory 0.5.11
+主包：dsh-cortex-memory 0.5.12
 可选提取器：dsh-cortex-extractors（单独安装）
 DSH：>=0.2.1-rc.2 <0.5.0
 Node：>=24
