@@ -58,7 +58,21 @@ jobs:
 
       - name: Publish
         if: steps.check.outputs.skip != 'true'
-        run: npm publish --provenance --access public
+        shell: bash
+        run: |
+          set +e
+          npm publish --provenance --access public 2> publish.err
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then exit 0; fi
+          cat publish.err
+          # 版本已在 npm 上（含「刚发布还在 staged、npm view 暂时查不到」的窗口）：
+          # 重推 / 重跑 tag 不该红——记录 notice，视为成功。
+          if grep -qE 'E409|Cannot publish over' publish.err; then
+            echo "::notice::version already published or staged on npm - treating as success"
+            exit 0
+          fi
+          exit 1
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -67,10 +81,10 @@ jobs:
     needs: publish
     # Tag push: real release. Dispatch: a draft release, so you can exercise this
     # job without burning a version number or publishing anything.
+    # 不依赖 npm publish 的结果：publish 失败 / 跳过时也要把 one-click 包挂上去。
     if: |
       always() &&
-      (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') &&
-      (needs.publish.result != 'failure')
+      (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
     runs-on: windows-latest
     permissions:
       contents: write
