@@ -11,7 +11,7 @@ Cortex is a local-first, six-layer memory engine for DeepSeek Harness. Everythin
 ## 当前版本
 
 ```text
-主包：dsh-cortex-memory 0.5.7
+主包：dsh-cortex-memory 0.5.11
 可选提取器：dsh-cortex-extractors（单独安装）
 DSH：>=0.2.1-rc.2 <0.5.0
 Node：>=24
@@ -34,6 +34,8 @@ Node：>=24
 | 守护与审计 | 健康检查、完整性、FTS 对齐、备份、事件链、只读审计 |
 | 记忆钉住 | `cortex_protect` 钉住/解钉，合并、归档、淘汰都不动它 |
 | 受控进化 | 只提案，不自动应用；要 approve 才生效，可回滚 |
+| 原话引用 | `cortex_write(quote)` 原话与摘要分开存，召回时以「」原样显示 |
+| 成本看板 | `cortex_cost` 工具 + 成本页，只统计本插件自己发出的 LLM 调用 |
 | 本地优先 | SQLite 单文件；核心引擎无外部模型依赖 |
 
 ## 与同类记忆插件的对比
