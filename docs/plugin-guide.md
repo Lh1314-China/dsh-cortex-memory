@@ -1,7 +1,7 @@
 # dsh-cortex-memory · 插件介绍
 
 > 本地优先的分层记忆引擎，给 DeepSeek Harness 一套能长期维护的记忆、自我状态和治理面。
-> 当前版本 **0.5.12**（npm latest 一致），MIT，作者 Lh1314-China。
+> 当前版本 **0.5.13**（npm latest 一致），MIT，作者 Lh1314-China。
 
 它不是把聊天记录堆起来，也不是只做关键词检索。Cortex 把记忆拆成工作记忆、情景痕迹、语义事实、程序技能、反思摘要与召唤卡，再配合时序事实、DSR 遗忘、混合召回、身份/情绪/关系和守护审计，让 agent 在新会话里还能把自己拼回来。
 
@@ -98,10 +98,10 @@
 
 `DSH_HOME` 未设时用 `~/.dsh`。
 
-### 5.2 基础开关（profile 的 patch 里改 `cortex` 条目）
+### 5.2 基础开关（profile 的 patch 里改 `dsh-cortex-memory` 条目）
 
 ```yaml
-- id: cortex
+- id: dsh-cortex-memory
   name: dsh-cortex-memory
   config:
     dataRoot: 'D:/my-data/cortex-memory'   # 可选；默认 DSH_HOME/cortex-memory
@@ -248,11 +248,11 @@ config:
 |---|---|---|---|
 | `src/` | 108 | 938,429（约 916 KB） | ~19,101 |
 | 全仓库（不含 node_modules） | 340 | 2,355,429（约 2.25 MB） | — |
-| 发布包（npm，0.5.11） | 155 | 解包 1,396,402（约 1.33 MB） | — |
+| 发布包（npm，0.5.13） | 152 | 以 `npm view dsh-cortex-memory dist.unpackedSize` 为准 | — |
 
 按类型：292 个 `.js`、17 个 `.mjs`、12 个 `.md`、4 个 `.ps1`、4 个 `.yml`、3 个 `.json`。
 
-主要文件：`index.js` 18.9 KB（host 入口）、`client.js` 194.2 KB（面板，内嵌图标）、`src/` 下 108 个模块、`bench/`、`test/`（741 通过，见 CHANGELOG 0.5.8）、`docs/` 7 篇。
+主要文件：`index.js` 18.9 KB（host 入口）、`client.js` 194.2 KB（面板，内嵌图标）、`src/` 下 108 个模块、`bench/`、`test/`（753 通过，0.5.13）、`docs/` 7 篇。
 
 ---
 
@@ -279,4 +279,4 @@ dsh plugin --profile desktop add dsh-cortex-memory@latest
 dsh plugin --profile desktop add dsh-cortex-extractors@latest
 ```
 
-或从 GitHub Release 下载 `dsh-cortex-memory-*-oneclick.zip` → 解压 → 关 DSH → 双击 `install.cmd` → 重启。安装器自己找 DSH CLI、校验 SHA256、备份 profile；默认 profile 为 `desktop`。`install-engines.ps1` 只做显式开关的模型下载，不静默安装或提权。
+或从 GitHub Release 下载 `dsh-cortex-memory-<version>.zip` → 解压 → 关 DSH → 双击 `install.cmd` → 重启。安装器自己找 DSH CLI、校验 SHA256、备份 profile；默认 profile 为 `desktop`，支持 `-DryRun` / `-Profile`。引擎与模型由用户自行安装（本包不包含引擎下载脚本）。

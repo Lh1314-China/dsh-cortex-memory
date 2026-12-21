@@ -2,7 +2,7 @@
 param(
   [string]$Dsh = 'dsh',
   [string]$Profile = 'desktop',
-  [string]$Package = 'dsh-cortex',
+  [string]$Package = 'dsh-cortex-memory',
   [switch]$KeepPatch
 )
 
@@ -10,7 +10,8 @@ $ErrorActionPreference = 'Stop'
 $dshCommand = Get-Command $Dsh -ErrorAction SilentlyContinue
 if (-not $dshCommand) { throw "dsh command not found: $Dsh. Pass -Dsh with the path to dsh.cmd." }
 $dshPath = $dshCommand.Source
-$profilePath = Join-Path (Join-Path $HOME '.dsh\profiles') $Profile
+$dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME '.dsh' }
+$profilePath = Join-Path (Join-Path $dshHome 'profiles') $Profile
 if (-not (Test-Path $profilePath)) { throw "profile not found: $profilePath" }
 
 $packageJson = Join-Path $profilePath 'package.json'
@@ -39,8 +40,7 @@ if (Test-Path $patchFile) {
   }
 }
 if (-not $configuredDataRoot) {
-  $dshHome = Join-Path $HOME '.dsh'
-  $configuredDataRoot = if ($Profile -eq 'desktop') { Join-Path $dshHome 'cortex' } else { Join-Path (Join-Path $dshHome 'cortex\profiles') $Profile }
+  $configuredDataRoot = if ($Profile -eq 'desktop') { Join-Path $dshHome 'cortex-memory' } else { Join-Path (Join-Path (Join-Path $dshHome 'cortex-memory') 'profiles') $Profile }
 }
 
 if (-not $KeepPatch) {
@@ -62,7 +62,7 @@ if (-not $KeepPatch) {
       $to = [int]$range.To
       $header = $lines[$from]
       $body = ($lines[$from..$to] -join "`n")
-      if ($header -match '^- id:\s*cortex\s*$' -and $body -match 'name:\s*[''"]?dsh-cortex') {
+      if ($header -match '^- id:\s*dsh-cortex-memory\s*$' -and $body -match 'name:\s*[''"]?dsh-cortex-memory') {
         for ($i = $from; $i -le $to; $i += 1) { $drop[$i] = $true }
       }
     }

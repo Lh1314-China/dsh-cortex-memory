@@ -11,7 +11,7 @@ Cortex is a local-first, six-layer memory engine for DeepSeek Harness. Everythin
 ## 当前版本
 
 ```text
-主包：dsh-cortex-memory 0.5.12
+主包：dsh-cortex-memory 0.5.13
 可选提取器：dsh-cortex-extractors（单独安装）
 DSH：>=0.2.1-rc.2 <0.5.0
 Node：>=24
@@ -87,20 +87,17 @@ dsh plugin --profile desktop add dsh-cortex-extractors@latest
 
 ### Windows 一键包
 
-从 GitHub Releases 下载 `dsh-cortex-memory-*-oneclick.zip`，解压后：
+从 GitHub Releases 下载 `dsh-cortex-memory-<version>.zip`，解压后：
 
 1. 关闭 DSH；
 2. 双击 `install.cmd`；
 3. 装完重启 DSH。
 
-安装器会自己找 DSH CLI、校验 SHA256、备份 profile，再装公开包（默认 profile 是 `desktop`）。
+安装器会自己找 DSH CLI、校验 SHA256、备份 profile，再装公开包（默认 profile 是 `desktop`）。通用一键安装器支持的参数：
 
 ```powershell
 .\install.ps1 -DryRun              # 只看将做什么，不改任何文件
 .\install.ps1 -Profile desktop     # 指定 profile
-.\install.ps1 -Upgrade             # 已装公开包时备份后覆盖
-.\install.ps1 -SkipExtractor       # 不装提取器
-.\install.ps1 -WithSuite           # 可选：一并装 agency + extractors + powang（从 npm 拉，默认不装）
 ```
 
 ## 外部依赖（可选）
@@ -109,20 +106,15 @@ dsh plugin --profile desktop add dsh-cortex-extractors@latest
 
 想要更好的本地语义召回，可以接 Ollama + `bge-m3`：
 
-- 一键包**检测** Ollama / bge-m3，缺失时**只提示**，不会静默下载或安装（安装器从不动系统）。
-- 显式安装：
+- 本包**不捆绑、不自动下载任何模型或引擎**；需要时自行安装 Ollama 并 `ollama pull bge-m3`，再按 `docs/models.md` 配置。
 
-```powershell
-.\install-engines.ps1 -DryRun      # 只看现状与将要执行的命令
-.\install-engines.ps1 -Install     # 拉 bge-m3（约 1.2GB；Ollama 需你先自己装）
-```
-
-OCR/ASR 是可选提取器的能力：Windows OCR 用系统；Tesseract/Whisper 需要本地引擎，安装器只做显式开关下载，不静默提权。
+OCR/ASR 是可选提取器的能力：Windows OCR 用系统；Tesseract/Whisper 等本地引擎由用户自行安装与配置，本包不捆绑、不自动下载、不自动安装。
 
 ## 兼容性
 
 - Node.js **>=24**：存储使用 `node:sqlite`，无原生扩展、无需编译。
 - DSH **>=0.2.1-rc.2 <0.5.0**；桌面与 Web profile 均支持。
+  - 已在 **0.2.2-rc.3** 与 **0.3.0-rc.4** 上实测；兼容范围以 `package.json` 的 `engines.dsh` 为准。
 - 安装后重启 DSH，`cortex_*` 工具才会出现。
 - 数据默认落在 `<DSH_HOME>/cortex-memory/`，一个 SQLite 文件；可用配置改 `dataRoot` / `dbFile`。
 

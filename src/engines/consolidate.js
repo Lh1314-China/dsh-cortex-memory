@@ -479,7 +479,7 @@ function validateDecision(decision, byId, protect = PROTECTED_IMPORTANCE, { allo
     let droppedGroups = 0;
     for (const group of clusters.values()) {
       if (group.length < 2) continue;
-      // Live store has 75% of active traces at importance >= 0.95, so "two protected
+      // A store can have 75% of active traces at importance >= 0.95, so "two protected
       // members" is the normal case, not the exception. Dedupe has already proved the
       // members are near-duplicates (Jaccard >= simThreshold), so keeping N copies buys
       // nothing; reflections were excluded from the pool above.

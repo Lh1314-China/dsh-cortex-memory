@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.13 — 2026-12-21
+
+- 兼容性验证：在独立的 DSH 0.3.0-rc.4 实例上从 npm 安装并做了核心 + LLM 面自检（health / working / goal / write+search / dream / emotion generate / consolidate / agency / design on-off / self / window / guard）全部通过；未发现 0.3.0 API 不兼容。无功能代码改动。
+- 发布卫生：清理注释里的触发词；README 与本文件补充 0.3.0-rc.4 实测说明。
+
 ## 0.5.12 — 2026-12-15
 
 - 文档更新：README 版本对齐（0.5.11 的内容）；新增 `docs/plugin-guide.md` —— 功能与面板、配置（基础开关 / 向量模型 / rerank / ANN）、自检清单、性能清单、能力偏向、代码体量与配置所需。

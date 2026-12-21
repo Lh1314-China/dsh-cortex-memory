@@ -7,7 +7,7 @@
 
 - 默认 scope：`global`
 - 默认 `readOnlyScopes: []`
-- 默认 dataRoot：`desktop` profile 仍是历史 `~/.dsh/cortex`；其他 profile 未显式配置时派生到 `~/.dsh/cortex/profiles/<profile>`（避免干净 profile 读到 desktop 库）
+- 默认 dataRoot：`<DSH_HOME>/cortex-memory`（`DSH_HOME` 未设时回退 `~/.dsh`）；其他 profile 未显式配置时派生到 `<DSH_HOME>/cortex-memory/profiles/<profile>`（避免干净 profile 读到 desktop 库）
 - 显式 `dataRoot` / `dbFile` / `CORTEX_HOME` 优先级更高
 - 不配置 `readOnlyScopes` 时，写权限行为和以前一样
 
@@ -32,8 +32,8 @@ x-cortex-scope: agent-a
 主配置：
 
 ```yaml
-- id: cortex
-  name: dsh-cortex
+- id: dsh-cortex-memory
+  name: dsh-cortex-memory
   config:
     scope: agent-a
     readOnlyScopes:
@@ -66,8 +66,8 @@ API 返回：
 默认只读 scope 谁都写不了。需要给某个 agent 开写时：
 
 ```yaml
-- id: cortex
-  name: dsh-cortex
+- id: dsh-cortex-memory
+  name: dsh-cortex-memory
   config:
     readOnlyScopes:
       - shared

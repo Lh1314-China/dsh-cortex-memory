@@ -5,7 +5,7 @@
 Default data root:
 
 ```text
-~/.dsh/cortex/
+<DSH_HOME>/cortex-memory/（DSH_HOME 未设时回退 ~/.dsh）
   cortex.sqlite
   backups/
   vector/

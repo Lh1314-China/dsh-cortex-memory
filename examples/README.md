@@ -13,7 +13,7 @@
 powershell -ExecutionPolicy Bypass -File .\examples\setup-cortex-bge.ps1 `
   -Dsh "D:\path\to\dsh.cmd" `
   -Profile cortex-bge `
-  -Package "C:\path\to\dsh-cortex-memory-0.5.0.tgz"
+  -Package "<path-to-dsh-cortex-memory-<version>.tgz>"
 ```
 
 首次先用 Ollama 启动模型服务：
@@ -65,7 +65,7 @@ powershell -ExecutionPolicy Bypass -File .\examples\uninstall-cortex.ps1 `
 脚本会：
 
 1. 若已安装则 `plugin remove`
-2. 只删除 `- id: cortex` 段，保留其他 patch
+2. 只删除 `- id: dsh-cortex-memory` 段，保留其他 patch
 3. 跑一次 `--dump-config`
 4. **不删 dataRoot**
 

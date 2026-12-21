@@ -7,10 +7,10 @@
 | OS | Windows 11 |
 | DSH | 0.2.2-rc.3 |
 | Node | 26.13.0 |
-| Public package | `dsh-cortex-memory` 0.5.0 |
+| Public package | `dsh-cortex-memory` 0.5.13 |
 | Data root | `<DSH_HOME>/cortex-memory` |
 | Native dependencies | none required |
-| Tests | unit 553 / integration 126 |
+| Tests | `npm test`（unit + integration）753 passed（0.5.13） |
 | Package smoke | temp profile install + composed profile dump |
 
 ## What was actually checked
@@ -32,3 +32,9 @@
 - Full desktop click-through of every panel control on a clean machine.
 - Node 20/22 users (not supported; Node 24+ is required).
 - Very old DSH releases outside the declared range.
+
+## DSH 0.3.0-rc.4 (2026-12-21)
+
+- Verified on a separate DSH 0.3.0-rc.4 instance, installed from npm into a temporary profile (`dsh plugin --profile web add dsh-cortex-memory`).
+- Core and LLM-backed tools exercised with temporary data root: `cortex_health` 100/100 (no LLM warning), working/goal write, `cortex_write` + `cortex_search`, `cortex_life dream`, `cortex_emotion generate`, `cortex_consolidate run`, `cortex_agency` status/step, `cortex_design` on/off, `cortex_self`, `cortex_window`, `cortex_guard check` — all succeeded.
+- No API incompatibility observed; no code changes were required.

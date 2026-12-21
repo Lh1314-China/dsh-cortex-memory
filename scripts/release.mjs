@@ -1,5 +1,5 @@
 /**
- * 发布构建：把开发包剥离成可发布的 tgz，并可选打出一键包 zip。
+ * 发布构建：把开发包剥离成可发布的 tgz（一键包 zip 由独立的通用打包器生成）。
  *
  * 为什么需要它：源码包名和 npm 发布名不一定一致（dsh-cortex → dsh-cortex-memory），
  * 手工改 name/version 再 pack 容易漏、容易把 .bak 带进包里。这里固定流程：
@@ -7,8 +7,7 @@
  *   2. 改 package.json 的 name / version / repository / bugs / homepage
  *   3. npm pack 到 release/
  *   4. 打印 sha256，写进 SHA256SUMS.txt
- *   5. --oneclick：再打一个 zip（tgz + install.cmd + install.ps1 + install-engines.ps1
- *      + SHA256SUMS.txt + 安装说明.txt）——包里有什么，README 就能承诺什么。
+ *   5. 一键包 zip 现由独立通用打包器构建；--oneclick 只打印提示。
  *
  * 用法：
  *   node scripts/release.mjs --pkg=cortex --version=0.5.7
@@ -57,7 +56,6 @@ const PKGS = {
     publishName: 'dsh-cortex-memory',
     repo: 'Lh1314-China/dsh-cortex-memory',
     description: '本地优先的分层记忆引擎：情景/语义/程序记忆 + 检索融合 + 遗忘曲线，DeepSeek Harness 插件',
-    oneclick: true,
   },
   powang: {
     source: 'dsh-powang',
@@ -169,72 +167,7 @@ function stageAndPack(key) {
   return { spec, releaseDir, tgz, tgzName, bytes: buf.length, sha256: sha };
 }
 
-/**
- * 一键包：tgz + 安装器 + 校验和 + 说明。
- * 用 tar -a 打 zip（Windows 自带 bsdtar 支持按扩展名选格式），
- * 失败时回退到 PowerShell Compress-Archive。
- */
-function buildOneclick(pack) {
-  const { spec, releaseDir, tgz, tgzName, sha256 } = pack;
-  const dir = join(releaseDir, `oneclick-${spec.publishName}-${version}`);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-
-  cpSync(tgz, join(dir, tgzName));
-  writeFileSync(join(dir, 'SHA256SUMS.txt'), `${sha256}  ${tgzName}\n`, 'utf8');
-
-  const installerDir = join(pluginRoot, 'scripts', 'oneclick');
-  for (const f of ['install.cmd', 'install.ps1', 'install-engines.ps1']) {
-    const src = join(installerDir, f);
-    if (existsSync(src)) cpSync(src, join(dir, f));
-  }
-
-  const readme = `dsh-cortex-memory ${version} 一键包
-================================
-
-用法（Windows）
-  1. 解压本压缩包到一个文件夹
-  2. 双击 install.cmd
-     （或：右键 install.ps1 →「使用 PowerShell 运行」）
-  3. 重启 DeepSeek Harness
-
-安装器会做四件事
-  · 找到 DSH CLI（PATH 上没有就找桌面版常见位置）
-  · 校验 ${tgzName} 的 SHA256（对照 SHA256SUMS.txt）
-  · 备份目标 profile 的 package.json / pnpm-lock.yaml
-  · 装主包（有 -SkipExtractor 时只装主包）
-
-参数
-  .\\install.ps1 -DryRun           只看将做什么，不改任何文件
-  .\\install.ps1 -Upgrade          已装过时备份后覆盖安装
-  .\\install.ps1 -SkipExtractor    不装 dsh-cortex-extractors
-  .\\install.ps1 -WithSuite        可选：一并从 npm 装 agency + extractors + powang
-  .\\install.ps1 -Profile <name>   目标 profile，默认 desktop
-
-可选引擎（语义召回更好，非必需）
-  .\\install-engines.ps1 -DryRun   看现状
-  .\\install-engines.ps1 -Install  拉 bge-m3（需先自行安装 Ollama）
-
-手动安装（不想用安装器）
-  dsh plugin --profile desktop add "${tgzName}"
-
-本包不联网、不需要管理员权限、不改系统设置。
-`;
-  writeFileSync(join(dir, '安装说明.txt'), readme, 'utf8');
-
-  const zipPath = join(releaseDir, `${spec.publishName}-${version}-oneclick.zip`);
-  rmSync(zipPath, { force: true });
-  try {
-    execSync(`tar -a -c -f "${zipPath}" -C "${dir}" .`, { stdio: 'pipe' });
-  } catch {
-    execSync(
-      `powershell -NoProfile -Command "Compress-Archive -Path '${dir}\\*' -DestinationPath '${zipPath}' -Force"`,
-      { stdio: 'pipe' },
-    );
-  }
-  const zipBuf = readFileSync(zipPath);
-  return { zipPath, zipBytes: zipBuf.length, zipSha256: createHash('sha256').update(zipBuf).digest('hex') };
-}
+// 一键包 zip 现由通用一键包生成器构建（见 README 的 Windows 一键包 段）；本脚本不再生成旧式 zip。
 
 // ------------------------------------------------------------------ main
 if (pkgKey === 'all') {
@@ -271,10 +204,7 @@ const result = {
   bytes: pack.bytes,
   sha256: pack.sha256,
 };
-if (wantOneclick || PKGS[pkgKey].oneclick) {
-  const one = buildOneclick(pack);
-  result.oneclick = one.zipPath;
-  result.oneclickBytes = one.zipBytes;
-  result.oneclickSha256 = one.zipSha256;
+if (wantOneclick) {
+  console.error('note: 一键包 zip 现由通用一键包生成器构建（见 README 的 Windows 一键包 段）；本脚本不再生成旧式 zip。');
 }
 console.log(JSON.stringify(result, null, 2));

@@ -44,8 +44,8 @@ Authorization: Bearer <apiKey>
 ### profile 配置
 
 ```yaml
-- id: cortex
-  name: dsh-cortex
+- id: dsh-cortex-memory
+  name: dsh-cortex-memory
   config:
     features:
       vector: true
@@ -126,7 +126,7 @@ vectorAnnTimeoutMs: 800
 
 - 只接 `searchAsync` 异步路径；同步 `search` 继续精确扫描。
 - 端点为空或请求失败 → 回退精确扫描，不丢召回。
-- 客户端契约见 `docs/external-ann.md`。
+- 客户端契约以本文件说明为准（`external-ann.md` 不随包分发）。
 - **需要你手动启动本地 ANN 服务**；当前没有常驻服务。
 - 20k 端到端验证：recall@10 1.0，p50 20.3-20.8ms（HTTP 客户端 + HNSW 服务）。
 
@@ -137,8 +137,8 @@ vectorAnnTimeoutMs: 800
 配置：
 
 ```yaml
-- id: cortex
-  name: dsh-cortex
+- id: dsh-cortex-memory
+  name: dsh-cortex-memory
   config:
     rerankEnabled: true
     rerankBaseUrl: "http://127.0.0.1:9000/v1"
@@ -169,7 +169,7 @@ POST {baseUrl}/rerank
 
 1. 用户显式点“下载模型”；
 2. 显示 URL、大小、SHA-256；
-3. 下载到 `~/.dsh/cortex/models/`，不写 profile；
+3. 下载到 `<DSH_HOME>/cortex-memory/models/`（`DSH_HOME` 未设时回退 `~/.dsh`），不写 profile；
 4. 失败开放，不影响 FTS；
 5. 可一键删除。
 

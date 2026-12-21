@@ -7,7 +7,7 @@ the repository issue tracker without including secrets.
 
 ## Data boundary
 
-- The plugin's default data root is `~/.dsh/cortex`.
+- The plugin's default data root is `<DSH_HOME>/cortex-memory` (falls back to `~/.dsh/cortex-memory` when `DSH_HOME` is not set).
 - It does not read another memory plugin's database.
 - `hash` mode is fully local.
 - `local` embedding mode sends text only to the configured local endpoint.
